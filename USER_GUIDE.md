@@ -62,7 +62,7 @@ Targets are numeric bitstrings arranged as `(conditions, examples, visible_qubit
 rng = np.random.default_rng(0)
 training_targets = rng.integers(0, 2, (n_conditions, 256, n_qubits))
 validation_targets = rng.integers(0, 2, (n_conditions, 64, n_qubits))
-config = ciqp.TrainingConfig(steps=50, n_ops=32, mc_samples=256)
+config = ciqp.guideline(training_targets, ciqp.TrainingConfig(steps=50))
 result = ciqp.train(
     model,
     training_targets,
@@ -73,51 +73,27 @@ result = ciqp.train(
 params = result.best_params
 ```
 
-`TrainingConfig` controls optimizer and Monte Carlo budgets. Defaults are 2000 updates, batch size 256, learning rates from `1e-2` to `1e-3`, validation every 25 steps, 512 operator draws, and 1000 reference samples for both training and validation. The default bandwidth schedule is derived from visible width; `sigmas` sets it explicitly, as scalars for the Hamming-RBF kernel or as vectors with one bandwidth per visible qubit for the anisotropic kernel `exp(-sum_i [x_i != y_i] / (2 sigma_i^2))`, all of one shape. `mask_refresh="step"` draws `n_ops` nonidentity masks directly for each selected objective cell; use `mask_refresh="cache"` to retain a compressed bank for the fit. Reduced precision (`precision`) and streamed samples (`sample_chunk`) are optional memory/performance controls; the precision policies are listed under "Ancillas, precision, and common limits" below.
+`TrainingConfig` controls optimizer and Monte Carlo budgets. Defaults are 2000 updates, batch size 256, learning rates from `1e-2` to `1e-3`, validation every 25 steps, 512 operator draws, and 1000 reference samples for both training and validation; these are hand-set sizes, and `ciqp.guideline` sets the training ones from the data and the kernel (see "Setting shots and masks" below). The default bandwidth schedule is derived from visible width; `sigmas` sets it explicitly, as scalars for the Hamming-RBF kernel or as vectors with one bandwidth per visible qubit for the anisotropic kernel `exp(-sum_i [x_i != y_i] / (2 sigma_i^2))`, all of one shape. `mask_refresh="step"` draws `n_ops` nonidentity masks directly for each selected objective cell; use `mask_refresh="cache"` to retain a compressed bank for the fit. Reduced precision (`precision`) and streamed samples (`sample_chunk`) are optional memory/performance controls; the precision policies are listed under "Ancillas, precision, and common limits" below.
 
 If `initial_params` is omitted, initialization uses pooled training data and a mean-covariance prescription, with seeded noise for generator rows involving ancillas. Otherwise provide a finite vector of shape `(n_parameters,)`.
 
 `TrainingResult` contains `best_params` and `final_params`, the `best_step` and `best_validation_loss`, plus `train_steps`, `train_losses`, `validation_steps`, and `validation_losses`. Use `best_params` for evaluation; validation selects that checkpoint.
 
-## Setting samples and masks
+## Setting shots and masks
 
-Each update's gradient carries Monte Carlo noise from its `mc_samples` reference samples `S` and its `n_ops` masks `R`, on top of the data noise of its `batch_size` rows `B`. For one (condition, bandwidth) cell the noise variance is `A/R + sigma_1^2/S + B_int/(R S)`: a mask part, a sample part and their interaction. `ciqp.measure(model, params, training_targets, config, key)` estimates these parts for every cell at `params`, together with the matching ratio `gamma`, the sample noise of one reference draw relative to the data noise of one row, and returns a `Measurement` with two settings:
+Each update estimates the loss of one (condition, bandwidth) cell from `mc_samples` reference samples, the shots, and `n_ops` masks. `ciqp.guideline(training_targets, config)` returns `config` with both set from the data and the kernel:
 
-- `samples`, `S = gamma B` rounded to a power of two and at least 4, so the model side is as noisy as the batch;
-- `masks`, `R* = sum (A + B_int/S) / sum (sigma_1^2/S)` over the cells, rounded to a power of two and capped at `r_cap`, the mask count at which the mask and sample terms are equal.
+- shots: `mc_samples = N`, the number of training rows per condition, so the model side of the loss is resolved as finely as the data side;
+- masks: `n_ops = R = ceil(C)`, at least 2, where `C` counts the masks the kernel needs to describe the training data.
 
-The per-cell numbers are kept in `gamma_numerators`, `gamma_denominators`, `mask_parts`, `sample_parts` and `interaction_parts`, each shaped `(conditions, bandwidths)`, and `mask_ratio` is the unrounded `R*`. Every cell draws `masks=1024` masks per table, whatever `config.n_ops`, and its own reference samples from `key`; the parts average 16 tables at `S` and 16 at `S/2`. The measurement runs in float64 whatever `config.precision` and evaluates about `(12288 + 24 S) x masks` per-sample terms per cell. It needs raw-sample targets and at least two masks, and raises `ValueError` when `gamma`, the summed `sigma_1^2` or `R*` is not positive and finite, or when `gamma B` exceeds 65536; `r_cap` must be a power of two. Each update draws one cell, so the variance between the cells' gradients is not part of the estimate. The parts also use targets from every training row, while each update uses its batch's moments, which adds variance on top of the prediction. Where the model already matches the data (`mu_a` close to `t_a`, as for data drawn from the model) only the second-order terms remain, and the prediction is less reliable, most of all where the mask part dominates and at small `S`.
+`C` is defined by `C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]`. Here `a` and `b` are independent masks from the bandwidth's mask law, `chi_a(x) = (-1)^(a.x)`, and the variances and covariances are over the training rows. `C / R` is the expected relative squared Frobenius error of the data's centred kernel Gram matrix rebuilt from `R` masks, so `R = C` rebuilds it to a relative error of one.
 
-The parts move during training, so `gamma` and `R*` measured at the starting parameters can be far from their values at trained ones. Measure fixed settings at trained or warm parameters:
+`ciqp.mask_constants(training_targets, sigmas)` returns `C` for every cell, shaped `(conditions, bandwidths)`, each on its condition's rows and under the mask law the trainer draws that bandwidth's masks from. `guideline` takes their mean, the expected `C` of the trainer's uniform cell draw. Up to 20 visible qubits every mask is enumerated with its weight. Above, each cell draws 512 masks three times independently and takes the median; the covariance average uses distinct draws only, which are the independent pairs. The guideline needs raw-sample targets and leaves the validation budgets unchanged.
 
 ```python
-import dataclasses
-
-import jax
-import numpy as np
-import iqp_cond as ciqp
-
-n_qubits = 6
-encoder = ciqp.AngleEncoder(np.zeros((1, 1, n_qubits)), axes=("Y" * n_qubits,))
-model = ciqp.ConditionalModel(ciqp.Ansatz.complete(n_qubits), encoder)
-rng = np.random.default_rng(0)
-
-
-def draw(n_rows):
-    """Rows that are all zeros or all ones, with each bit flipped at rate 0.1."""
-    ones = rng.random((1, n_rows, 1)) < 0.5
-    return (ones ^ (rng.random((1, n_rows, n_qubits)) < 0.1)).astype(float)
-
-
-training_targets, validation_targets = draw(1024), draw(256)
-
-config = ciqp.TrainingConfig(steps=500)
-warm = ciqp.train(model, training_targets, validation_targets, seed=0, config=config)
-report = ciqp.measure(model, warm.best_params, training_targets, config, jax.random.PRNGKey(1))
-config = dataclasses.replace(config, mc_samples=report.samples, n_ops=report.masks)
+config = ciqp.guideline(training_targets, ciqp.TrainingConfig(steps=500))
+result = ciqp.train(model, training_targets, validation_targets, seed=0, config=config)
 ```
-
-The recommended route is to let training remeasure as it goes. `TrainingConfig(adapt=ciqp.Adaptation(every=100, r_cap=65536, masks=1024))` measures at the current parameters before update 0 and every `every` updates after it, and trains the following updates at one `S` and one `R` for every cell, starting from `mc_samples` and `n_ops`. An invalid estimate keeps the previous settings. The measurements use their own random stream, so the training draws are those of a fixed run. Adaptation needs `mask_refresh="step"` and raw-sample targets, and `every` must be a multiple of `validation_interval` and divide `steps`. `TrainingResult.measurement_steps` and `TrainingResult.measurements` record each `Measurement`, whose `flag` is `"estimated"`, `"capped"` when `R*` exceeded `r_cap`, or `"kept"`.
 
 ## Estimate expectations and sample
 

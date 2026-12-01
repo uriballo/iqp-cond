@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -30,13 +30,9 @@ from .loss import TargetMoments, _Entries, _mmd_entries, _mmd_from_entries, mmd
 from .model import ConditionalModel
 from .operators import OperatorBank, expected_bodyness_sigmas, operator_bank
 
-if TYPE_CHECKING:
-    from .guidelines import Measurement
-
 __all__ = [
     "CACHE",
     "STEP",
-    "Adaptation",
     "TrainingConfig",
     "TrainingResult",
     "train",
@@ -48,34 +44,6 @@ MaskRefresh = Literal["step", "cache"]
 
 _BANDWIDTH_SEED_OFFSET = 83_001
 _CONDITION_SEED_OFFSET = 191_003
-_MEASUREMENT_SEED_OFFSET = 307_007
-
-
-@dataclass(frozen=True)
-class Adaptation:
-    """Remeasure the sample and mask counts during training.
-
-    Every ``every`` updates, from the first, :func:`train` measures the step
-    noise at the current parameters with :func:`iqp_cond.measure`, on
-    ``masks`` masks per table, and trains the following updates at its
-    ``samples`` and ``masks`` in place of ``mc_samples`` and ``n_ops``;
-    ``r_cap``, a power of two, caps the mask count.  An invalid estimate keeps
-    the previous settings, which start from ``mc_samples`` and ``n_ops``.  The
-    measurements draw from their own random stream, so the training draws are
-    unchanged.
-    """
-
-    every: int = 100
-    r_cap: int = 65_536
-    masks: int = 1_024
-
-    def __post_init__(self) -> None:
-        if self.every < 1:
-            raise ValueError("every must be positive")
-        if self.r_cap < 1 or self.r_cap & (self.r_cap - 1):
-            raise ValueError("r_cap must be a positive power of two")
-        if self.masks < 2:
-            raise ValueError("masks must be at least two")
 
 
 @dataclass(frozen=True)
@@ -88,11 +56,10 @@ class TrainingConfig:
     ``sigmas=None`` resolves through :meth:`resolved_sigmas` to the bodyness
     targets ``(2, n/4, 0.49 n)``; explicit ``sigmas`` are scalars or, for the
     anisotropic kernel, vectors of one bandwidth per visible qubit, all of one
-    shape.  The mask and Monte Carlo budgets are small, so default runs stay
-    short: ``n_ops`` and ``validation_n_ops`` default to 512 and
-    ``mc_samples`` and ``validation_mc_samples`` to 1000.
-    :func:`iqp_cond.measure` and ``adapt`` set the training budgets from the
-    step noise.  ``mask_refresh="cache"`` retains one mask bank per fit
+    shape.  ``n_ops`` and ``validation_n_ops`` default to 512 and
+    ``mc_samples`` and ``validation_mc_samples`` to 1000, hand-set sizes;
+    :func:`iqp_cond.guideline` sets the training ones from the data and the
+    kernel.  ``mask_refresh="cache"`` retains one mask bank per fit
     instead of redrawing every step; both refresh modes select one
     condition-bandwidth objective cell per update.  See :func:`train`.
 
@@ -118,11 +85,6 @@ class TrainingConfig:
     ``sample_chunk`` streams the Monte Carlo samples in slices, bounding the live
     ``(samples, masks, qubits)`` ratio tensor.  It is faster at large sample
     budgets and slightly slower for small ones, so it is off by default.
-
-    ``adapt``, an :class:`Adaptation`, sets ``mc_samples`` and ``n_ops`` from
-    the measured step noise during training.  It needs step refresh and
-    raw-sample targets, and ``adapt.every`` must be a multiple of
-    ``validation_interval`` and divide ``steps``.
     """
 
     steps: int = 2_000
@@ -139,7 +101,6 @@ class TrainingConfig:
     initial_loss_scale: float = 2.0**15
     sample_chunk: int | None = None
     mask_refresh: MaskRefresh = STEP
-    adapt: Adaptation | None = None
 
     def resolved_sigmas(self, n_visible: int) -> tuple[float, ...]:
         """Return the bandwidth schedule for ``n_visible`` visible qubits.
@@ -192,15 +153,6 @@ class TrainingConfig:
                 f"unknown mask_refresh: {self.mask_refresh!r}; "
                 f"expected {STEP!r} or {CACHE!r}",
             )
-        if self.adapt is not None:
-            if self.mask_refresh != STEP:
-                raise ValueError("adapt needs step mask refresh")
-            if self.adapt.every % self.validation_interval:
-                raise ValueError(
-                    "adapt.every must be a multiple of validation_interval"
-                )
-            if self.steps % self.adapt.every:
-                raise ValueError("adapt.every must divide steps")
 
 
 @dataclass(frozen=True)
@@ -212,10 +164,7 @@ class TrainingResult:
     were skipped because their gradient overflowed.  ``checkpoint_params``
     holds the parameters at each of ``validation_steps`` and
     ``selection_scores`` the checkpoint scores, the validation MMD unless
-    ``train`` was given a ``selection_metric``.  Under
-    ``config.adapt``, ``measurements`` holds each
-    :class:`iqp_cond.Measurement`, taken before the 0-based update in
-    ``measurement_steps``; both are empty otherwise.
+    ``train`` was given a ``selection_metric``.
     """
 
     seed: int
@@ -232,8 +181,6 @@ class TrainingResult:
     loss_scales: np.ndarray
     skipped_steps: np.ndarray
     checkpoint_params: np.ndarray
-    measurement_steps: np.ndarray
-    measurements: tuple[Measurement, ...]
 
 
 _LOSS_SCALE_GROWTH_INTERVAL = 2000
@@ -388,8 +335,7 @@ def _make_training_steps(
     rows on the device, so one program serves every condition.  Under
     per-step refresh the bandwidth indexes ``sigmas``; under cache refresh it
     switches between the bank's bandwidths, whose evaluated widths differ.
-    ``n_samples`` and ``n_ops`` fix the program's shapes, so each setting
-    compiles once.
+    ``n_samples`` and ``n_ops`` fix the program's shapes.
     """
 
     def cell_loss(
@@ -633,9 +579,6 @@ def train(
     proportion to their weights, and validation evaluates every mask of the
     validation moments.  The bandwidths then come from the training bank, and
     ``initial_params`` is required.
-
-    With ``config.adapt`` the sample and mask counts follow the measured step
-    noise; see :class:`Adaptation`.
     """
     moments = isinstance(training_targets, TargetMoments)
     if not moments:
@@ -644,8 +587,6 @@ def train(
     _validate_training_inputs(model, training_targets, validation_targets)
     if moments and initial_params is None:
         raise ValueError("moment targets need initial_params")
-    if moments and config.adapt is not None:
-        raise ValueError("adapt needs raw-sample targets")
 
     encoders = model.encoder
     n_conditions = encoders.n_conditions
@@ -677,20 +618,15 @@ def train(
         batch_indices = jnp.asarray(
             _batch_schedule(n_conditions, training_targets.shape[1], config, seed)
         )
-    compiled_steps = {}
-
-    def training_steps(n_samples: int, n_ops: int) -> Callable:
-        if (n_samples, n_ops) not in compiled_steps:
-            compiled_steps[n_samples, n_ops] = _make_training_steps(
-                model,
-                config,
-                optimizer,
-                jax.random.PRNGKey(seed),
-                jnp.asarray(sigmas, dtype=jnp.float64),
-                n_samples,
-                n_ops,
-            )
-        return compiled_steps[n_samples, n_ops]
+    training_steps = _make_training_steps(
+        model,
+        config,
+        optimizer,
+        jax.random.PRNGKey(seed),
+        jnp.asarray(sigmas, dtype=jnp.float64),
+        config.mc_samples,
+        config.n_ops,
+    )
 
     evaluate_validation = _make_validation(
         model,
@@ -720,32 +656,9 @@ def train(
     checkpoint_params = [params]
     validation_losses = [best_validation]
     selection_scores = [best_selection]
-    n_samples, n_ops = config.mc_samples, config.n_ops
-    measurement_steps, measurements = [], []
     for start in range(0, config.steps, config.validation_interval):
         stop = min(start + config.validation_interval, config.steps)
-        if config.adapt is not None and start % config.adapt.every == 0:
-            # Imported here: the guidelines module builds on this one.
-            from .guidelines import _measure
-
-            measurement = _measure(
-                model,
-                params,
-                training_targets,
-                config,
-                jax.random.fold_in(
-                    jax.random.PRNGKey(seed + _MEASUREMENT_SEED_OFFSET), start
-                ),
-                config.adapt.masks,
-                config.adapt.r_cap,
-                (n_samples, n_ops),
-            )
-            n_samples, n_ops = measurement.samples, measurement.masks
-            measurement_steps.append(start)
-            measurements.append(measurement)
         params, optimizer_state, scaling, losses, scales, finite = training_steps(
-            n_samples, n_ops
-        )(
             params,
             optimizer_state,
             scaling,
@@ -789,6 +702,4 @@ def train(
         loss_scales=np.asarray(jnp.concatenate(loss_scales)),
         checkpoint_params=np.asarray(jnp.stack(checkpoint_params)),
         skipped_steps=np.flatnonzero(~np.asarray(jnp.concatenate(finite_steps))) + 1,
-        measurement_steps=np.asarray(measurement_steps, dtype=np.int64),
-        measurements=tuple(measurements),
     )

@@ -1,337 +1,147 @@
-"""Reference samples and masks per update, set from the update's own noise.
+"""Shots and masks per training step, from the data and the kernel.
 
-The trainer's gradient for one (condition, bandwidth) cell, at ``S`` reference
-samples and ``R`` masks, has the Monte Carlo variance
-``A / R + sigma_1^2 / S + B_int / (R S)``: a mask part, a sample part and
-their interaction.  :func:`measure` estimates the three parts and the matching
-ratio ``gamma`` of every cell, and from them the step's settings:
+The guideline sets the two Monte Carlo sizes of a step:
 
-``S = gamma B``
-    ``B`` is ``TrainingConfig.batch_size``.  ``gamma`` is the sample noise of
-    one reference draw relative to the data noise of one batch row, so at
-    ``S = gamma B`` the model side is as noisy as the data side.  It is the
-    gradient-weighted model covariance over the gradient-weighted data
-    covariance, ``t_{a xor a'} - t_a t_a'``, summed over pairs of distinct
-    masks; the two mean gradients come from independent sample sets, so their
-    cross product is unbiased, and the data side is exact over the training
-    rows.
-``R = R* = sum (A + B_int / S) / sum (sigma_1^2 / S)``
-    The mask count at which the mask and sample terms are equal.  Each update
-    draws one cell uniformly, so the sums run over the cells.
+shots, ``TrainingConfig.mc_samples``
+    ``S = N``, the number of training rows per condition.  The model side of
+    the loss is then resolved as finely as the data side.
+masks, ``TrainingConfig.n_ops``
+    ``R = ceil(C)``, at least 2, with
+    ``C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]``.  Here
+    ``a`` and ``b`` are independent draws from the kernel's mask law,
+    ``chi_a(x) = (-1)^(a.x)``, and the variances and covariances are over the
+    training rows.  ``C / R`` is the expected relative squared Frobenius error
+    of the data's centred kernel Gram matrix rebuilt from ``R`` masks, so
+    ``R = C`` rebuilds it to a relative error of one.
 
-The parts come from a two-way analysis of variance of samples x masks tables
-of per-sample, per-mask gradient terms with the centring correction, averaged
-over 16 independent tables at ``S`` and 16 at ``S/2``; the effective parts at
-``S`` are ``1.5 v(S) - 0.5 v(S/2)``, which removes the second-order term of
-the plug-in parts.  One measurement evaluates about
-``(12288 + 24 S) x masks`` terms per cell.
+Each update draws one (condition, bandwidth) cell and its masks from that
+bandwidth's law, so ``C`` is computed per cell on that condition's rows.  The
+guideline uses the mean over the cells, the expected ``C`` of the trainer's
+uniform cell draw.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
-from dataclasses import dataclass
-from functools import partial
-from typing import Literal
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ._layout import pad_visible_masks
-from .encoders import Encoder
-from .encoders.base import _select_condition
-from .estimator import _gradient_terms
-from .loss import TargetMoments
-from .model import ConditionalModel
-from .operators import sample_nonidentity_masks_jax
-from .training import TrainingConfig, _validate_training_inputs
+from .exact import _walsh_hadamard
+from .operators import mmd_operator_probability, sample_nonidentity_masks_jax
+from .training import TrainingConfig
 
-__all__ = ["Measurement", "measure"]
+__all__ = ["guideline", "mask_constants"]
 
-Flag = Literal["estimated", "capped", "kept"]
-
-_COVARIANCE_SAMPLES = 4_096
-_GRADIENT_SAMPLES = 4_096
-_CHUNK = 1_024
-_TABLES = 16
-_MIN_SAMPLES = 4
-_MAX_SAMPLES = 65_536
+_ENUMERATED_QUBITS = 20
 
 
-@dataclass(frozen=True)
-class Measurement:
-    """The per-cell noise parts and the step's sample and mask settings.
+def _sampled_constant(rows: np.ndarray, masks: np.ndarray) -> float:
+    """``C`` from masks drawn from the law, one row each.
 
-    The per-cell arrays have shape ``(conditions, bandwidths)``.
-    ``gamma_numerators`` and ``gamma_denominators`` are the gradient-weighted
-    model and data covariances; ``mask_parts``, ``sample_parts`` and
-    ``interaction_parts`` are ``A``, ``sigma_1^2`` and ``B_int``, all on the
-    scale of the trainer's cell loss.  ``gamma`` is the step-level ratio of the
-    summed numerators to the summed denominators and ``mask_ratio`` the
-    unrounded ``R*``.  ``samples`` and ``masks`` are the settings to train
-    with; ``flag`` is ``"estimated"``, ``"capped"`` when ``R*`` exceeded the
-    cap, or ``"kept"`` when the estimate was invalid and the previous settings
-    were kept.
+    The denominator averages the covariances of distinct draws only, which are
+    the independent pairs; the diagonal would bias ``C`` downwards.
     """
-
-    gamma_numerators: np.ndarray
-    gamma_denominators: np.ndarray
-    mask_parts: np.ndarray
-    sample_parts: np.ndarray
-    interaction_parts: np.ndarray
-    gamma: float
-    mask_ratio: float
-    samples: int
-    masks: int
-    flag: Flag
+    parities = 1.0 - 2.0 * np.mod(rows @ masks.T, 2.0)
+    t = parities.mean(0)
+    covariance = parities.T @ parities / len(rows) - np.outer(t, t)
+    off_diagonal = ~np.eye(len(masks), dtype=bool)
+    return float(
+        np.mean((1.0 - t**2) ** 2) / np.mean(covariance[off_diagonal] ** 2) - 1.0
+    )
 
 
-def _table_parts_from_terms(v, s, C, F, targets):
-    """Return ``(A, sigma_1^2, B_int)`` of one samples x masks table.
+def _exact_constant(rows: np.ndarray, sigma) -> float:
+    """``C`` over every nonidentity mask at its weight under ``sigma``.
 
-    ``v`` and ``s`` are the ``(S, R)`` values and derivative factors of a model
-    whose per-sample gradient is ``d v(z, a) / d theta = s(z, a) C(z) * F_a``,
-    with characters ``C`` of shape ``(S, m)``, flips ``F`` of shape ``(R, m)``
-    and the ``(R,)`` target moments.  The parts are those of the mean over the
-    table's masks of ``(mu_a - t_a)^2``.
+    With ``t`` the parity means, ``Cov(chi_a, chi_b) = t_{a^b} - t_a t_b``, so
+    both expectations are XOR convolutions, computed by Walsh-Hadamard
+    transforms in ``O(n 2^n)``.
     """
-    S, R = v.shape
-    mu = v.mean(0)
-    alpha = 2.0 * (mu - targets)
-    beta = 2.0 * (v - mu[None, :])
-    D = (s.T @ C) / S * F
-    rows = alpha[:, None] * D
-    cols = C * ((s * alpha[None, :]) @ F) / R + beta @ D / R
-    grand = rows.mean(0)
-    term1 = ((alpha[None, :] * s) ** 2 * F.sum(1)[None, :]).sum()
-    cross = 2.0 * (alpha[None, :] * s * beta * (C @ (F * D).T)).sum()
-    term3 = (beta**2 * (D**2).sum(1)[None, :]).sum()
-    total = term1 + cross + term3 - R * S * grand @ grand
-    ss_rows = S * ((rows - grand) ** 2).sum()
-    ss_cols = R * ((cols - grand) ** 2).sum()
-    ss_res = total - ss_rows - ss_cols
-    ms_rows = ss_rows / (R - 1) + ((D**2).sum(1) * beta.var(0, ddof=1)).mean()
-    ms_cols = ss_cols / (S - 1)
-    ms_res = ss_res / ((R - 1) * (S - 1))
-    return jnp.array([(ms_rows - ms_res) / S, (ms_cols - ms_res) / R, ms_res])
+    n = rows.shape[1]
 
+    def walsh(values):
+        return 2 ** (n / 2) * np.asarray(_walsh_hadamard(jnp.asarray(values), n))
 
-@jax.jit
-def _gradient_sums(params, generators, encoder: Encoder, masks, key):
-    samples = encoder.sample(key, _CHUNK)[0]
-    _, s, C, _ = _gradient_terms(params, generators, encoder, masks, samples)
-    return s.T @ C
+    def xor_convolution(f, g):
+        return walsh(walsh(f) * walsh(g)) / 2**n
 
-
-@jax.jit
-def _value_sums(params, generators, encoder: Encoder, masks, key, first, second):
-    samples = encoder.sample(key, _CHUNK)[0]
-    v = _gradient_terms(params, generators, encoder, masks, samples)[0]
-    return v.sum(0), (v**2).sum(0), jnp.sum((v @ first) * (v @ second))
-
-
-@jax.jit
-def _character_sums(rows, masks, first, second):
-    characters = 1.0 - 2.0 * jnp.mod(rows @ masks.T, 2.0)
-    return characters.sum(0), jnp.sum((characters @ first) * (characters @ second))
-
-
-def _cell_gamma(params, generators, encoder, masks, weights, rows, key):
-    """Return one cell's gamma numerator and denominator over distinct masks."""
-    keys = jax.random.split(
-        key, (_COVARIANCE_SAMPLES + 2 * _GRADIENT_SAMPLES) // _CHUNK
+    weights = np.ones(1)
+    for p in np.broadcast_to(np.asarray(mmd_operator_probability(sigma)), (n,)):
+        weights = np.kron([1.0 - p, p], weights)
+    weights[0] = 0.0
+    weights /= weights.sum()
+    index = rows.astype(np.int64) @ (1 << np.arange(n))
+    t = walsh(np.bincount(index, minlength=2**n) / len(rows))
+    variance = weights @ (1.0 - t**2) ** 2
+    weighted = weights * t
+    covariance = (
+        t**2 @ xor_convolution(weights, weights)
+        - 2.0 * t @ xor_convolution(weighted, weighted)
+        + (weighted @ t) ** 2
     )
-    n_gradient = _GRADIENT_SAMPLES // _CHUNK
-    flips = jnp.mod(
-        pad_visible_masks(masks, encoder.n_qubits - masks.shape[1]) @ generators.T,
-        2.0,
-    )
-    first, second = (
-        sum(_gradient_sums(params, generators, encoder, masks, k) for k in part)
-        / _GRADIENT_SAMPLES
-        * flips
-        * weights[:, None]
-        for part in (keys[:n_gradient], keys[n_gradient : 2 * n_gradient])
-    )
-    diagonal = jnp.sum(first * second, axis=1)
-
-    totals, squares, products = 0.0, 0.0, 0.0
-    for k in keys[2 * n_gradient :]:
-        total, square, product = _value_sums(
-            params, generators, encoder, masks, k, first, second
-        )
-        totals, squares, products = totals + total, squares + square, products + product
-    n = _COVARIANCE_SAMPLES
-    mean = totals / n
-    variances = (squares - n * mean**2) / (n - 1)
-    numerator = (products - n * (mean @ first) @ (mean @ second)) / (n - 1)
-    numerator = numerator - diagonal @ variances
-
-    totals, products = 0.0, 0.0
-    for start in range(0, rows.shape[0], _CHUNK):
-        total, product = _character_sums(
-            rows[start : start + _CHUNK], masks, first, second
-        )
-        totals, products = totals + total, products + product
-    t = totals / rows.shape[0]
-    denominator = products / rows.shape[0] - (t @ first) @ (t @ second)
-    denominator = denominator - diagonal @ (1.0 - t**2)
-    return float(numerator), float(denominator)
+    return float(variance / covariance - 1.0)
 
 
-@partial(jax.jit, static_argnames=("n_samples", "n_masks"))
-def _table_parts(
-    params, generators, encoder: Encoder, rows, sigma, keys, n_samples, n_masks
-):
-    """Return the mean parts of one table per key, each with fresh masks."""
-
-    def table(key):
-        mask_key, sample_key = jax.random.split(key)
-        masks, weights = sample_nonidentity_masks_jax(
-            mask_key, n_masks, rows.shape[1], sigma
-        )
-        targets = jnp.mean(1.0 - 2.0 * jnp.mod(rows @ masks.T, 2.0), axis=0)
-        samples = encoder.sample(sample_key, n_samples)[0]
-        terms = _gradient_terms(params, generators, encoder, masks, samples)
-        return _table_parts_from_terms(*terms, targets) * jnp.sum(weights) ** 2
-
-    return jnp.mean(jax.lax.map(table, keys), axis=0)
-
-
-def _cell_parts(params, generators, encoder, rows, sigma, key, n_samples, n_masks):
-    """Return one cell's effective ``(A, sigma_1^2, B_int)`` at ``n_samples``."""
-    full, half = (
-        _table_parts(params, generators, encoder, rows, sigma, keys, size, n_masks)
-        for keys, size in zip(
-            jax.random.split(key, (2, _TABLES)),
-            (n_samples, n_samples // 2),
-            strict=True,
-        )
-    )
-    return np.asarray(1.5 * full - 0.5 * half)
-
-
-def _power_of_two(value: float) -> int:
-    return 2 ** max(round(math.log2(value)), 0)
-
-
-def _measure(
-    model: ConditionalModel,
-    params: jnp.ndarray,
+def mask_constants(
     training_targets: np.ndarray,
-    config: TrainingConfig,
-    key: jax.Array,
-    masks: int,
-    r_cap: int,
-    previous: tuple[int, int] | None,
-) -> Measurement:
-    """Measure every cell and choose the settings.
-
-    An invalid estimate returns ``previous`` flagged ``"kept"``, or raises
-    without one.
-    """
-    sigmas = config.resolved_sigmas(model.visible)
-    params = jnp.asarray(params, dtype=jnp.float64)
-    generators = jnp.asarray(model.generators, dtype=jnp.float64)
-    shape = (model.encoder.n_conditions, len(sigmas))
-    cells = []
-    gammas = np.zeros((2, *shape))
-    for condition, bandwidth in np.ndindex(shape):
-        mask_key, gamma_key, table_key = jax.random.split(
-            jax.random.fold_in(jax.random.fold_in(key, condition), bandwidth), 3
-        )
-        encoder = _select_condition(model.encoder, condition)
-        rows = jnp.asarray(training_targets[condition], dtype=jnp.float64)
-        gammas[:, condition, bandwidth] = _cell_gamma(
-            params,
-            generators,
-            encoder,
-            *sample_nonidentity_masks_jax(
-                mask_key, masks, model.visible, sigmas[bandwidth]
-            ),
-            rows,
-            gamma_key,
-        )
-        cells.append((encoder, rows, sigmas[bandwidth], table_key))
-    gamma = float(gammas[0].sum() / gammas[1].sum())
-
-    def kept(reason: str, *parts: np.ndarray, ratio: float = math.nan) -> Measurement:
-        if previous is None:
-            raise ValueError(reason)
-        nan = np.full(shape, math.nan)
-        return Measurement(
-            *gammas, *(parts or (nan, nan, nan)), gamma, ratio, *previous, "kept"
-        )
-
-    if not (math.isfinite(gamma) and 0.0 < gamma * config.batch_size <= _MAX_SAMPLES):
-        return kept(
-            f"gamma * batch_size must be positive and at most {_MAX_SAMPLES}, "
-            f"not {gamma * config.batch_size}"
-        )
-    samples = max(_MIN_SAMPLES, _power_of_two(gamma * config.batch_size))
-    parts = np.stack(
-        [_cell_parts(params, generators, *cell, samples, masks) for cell in cells],
-        axis=-1,
-    ).reshape(3, *shape)
-    mask_parts, sample_parts, interaction_parts = parts
-    sample_noise = sample_parts.sum()
-    if not (math.isfinite(sample_noise) and sample_noise > 0.0):
-        return kept(
-            f"summed sigma_1^2 must be positive and finite, not {sample_noise}", *parts
-        )
-    ratio = float(
-        (mask_parts.sum() + interaction_parts.sum() / samples) / sample_noise * samples
-    )
-    if not (math.isfinite(ratio) and ratio > 0.0):
-        return kept(f"R* must be positive and finite, not {ratio}", *parts, ratio=ratio)
-    if ratio > r_cap:
-        return Measurement(*gammas, *parts, gamma, ratio, samples, r_cap, "capped")
-    return Measurement(
-        *gammas, *parts, gamma, ratio, samples, _power_of_two(ratio), "estimated"
-    )
-
-
-def measure(
-    model: ConditionalModel,
-    params: np.ndarray,
-    training_targets: np.ndarray,
-    config: TrainingConfig,
-    key: jax.Array,
+    sigmas: tuple,
     *,
-    masks: int = 1024,
-    r_cap: int = 65536,
-) -> Measurement:
-    """Measure the step noise at ``params`` and set the samples and masks.
+    n_masks: int = 512,
+    seed: int = 0,
+) -> np.ndarray:
+    """Return ``C`` for every (condition, bandwidth) cell.
 
-    ``training_targets`` are the raw samples :func:`iqp_cond.train` takes,
-    ``(conditions, examples, visible qubits)``; the data side uses every row.
-    ``config`` supplies the batch size and the bandwidths.  Every (condition,
-    bandwidth) cell draws ``masks`` masks from the library's mask law,
-    whatever ``config.n_ops``, and its own reference samples from ``key``; the
-    measurement runs in float64 whatever ``config.precision`` and evaluates
-    about ``(12288 + 24 S) x masks`` terms per cell.  The returned ``samples``
-    is ``gamma * batch_size`` rounded to a power of two, at least 4, and
-    ``masks`` is ``R*`` rounded to a power of two and capped at ``r_cap``, a
-    power of two; ``masks`` must be at least two.  A non-positive or
-    non-finite ``gamma``, summed ``sigma_1^2`` or ``R*``, or
-    ``gamma * batch_size`` above 65536, raises :class:`ValueError`.
-
-    The parts move during training, so settings measured at the starting
-    parameters can be far from those trained parameters need.  Fixed settings
-    should therefore be measured at trained or warm parameters;
-    :class:`iqp_cond.Adaptation`, which remeasures during training, is the
-    recommended route.  Each update draws one cell, so the variance between
-    the cells' gradients is outside the parts, and the parts use targets from
-    every training row while training uses the batch's moments, which adds
-    variance.
+    ``training_targets`` are the raw rows :func:`iqp_cond.train` takes,
+    ``(conditions, examples, visible qubits)``, and ``sigmas`` the bandwidths,
+    scalars or per-qubit vectors as in :class:`iqp_cond.TrainingConfig`.  Up to
+    20 visible qubits every mask is enumerated with its weight.  Above, each
+    cell draws ``n_masks`` masks from the trainer's mask law, three times
+    independently from ``seed``, and takes the median.  The result has shape
+    ``(conditions, bandwidths)``.
     """
-    if isinstance(training_targets, TargetMoments):
-        raise ValueError("measure needs raw-sample training targets")
-    training_targets = np.asarray(training_targets, dtype=np.float64)
-    _validate_training_inputs(model, training_targets, training_targets)
-    if masks < 2:
-        raise ValueError("masks must be at least two")
-    if r_cap < 1 or r_cap & (r_cap - 1):
-        raise ValueError("r_cap must be a positive power of two")
-    return _measure(model, params, training_targets, config, key, masks, r_cap, None)
+    targets = np.asarray(training_targets, dtype=np.float64)
+    if targets.ndim != 3:
+        raise ValueError("training_targets must be rank three")
+    n = targets.shape[2]
+    constants = np.empty((len(targets), len(sigmas)))
+    keys = jax.random.split(jax.random.PRNGKey(seed), (*constants.shape, 3))
+    for condition, bandwidth in np.ndindex(constants.shape):
+        rows, sigma = targets[condition], sigmas[bandwidth]
+        if n <= _ENUMERATED_QUBITS:
+            constants[condition, bandwidth] = _exact_constant(rows, sigma)
+            continue
+        draws = [
+            np.asarray(sample_nonidentity_masks_jax(key, n_masks, n, sigma)[0])
+            for key in keys[condition, bandwidth]
+        ]
+        constants[condition, bandwidth] = np.median(
+            [_sampled_constant(rows, masks) for masks in draws]
+        )
+    return constants
+
+
+def guideline(
+    training_targets: np.ndarray,
+    config: TrainingConfig,
+    *,
+    seed: int = 0,
+) -> TrainingConfig:
+    """Return ``config`` with the guideline's shots and masks.
+
+    ``mc_samples`` becomes the number of training rows per condition and
+    ``n_ops`` the ceiling of the mean of :func:`mask_constants` over the
+    cells, at least 2, for the bandwidths ``config`` resolves.  The other
+    fields, the validation budgets included, are kept.
+    """
+    targets = np.asarray(training_targets, dtype=np.float64)
+    constants = mask_constants(
+        targets, config.resolved_sigmas(targets.shape[-1]), seed=seed
+    )
+    return dataclasses.replace(
+        config,
+        mc_samples=targets.shape[1],
+        n_ops=max(2, math.ceil(constants.mean())),
+    )

@@ -9,8 +9,8 @@ basis sampling and amplitude-ratio queries; that requirement is the
 
 The compact public API covers the full workflow: build a
 :class:`ConditionalModel` from an :class:`Ansatz` and an :class:`Encoder`,
-estimate moments, train, set the sample and mask counts with :func:`measure`,
-and sample through model methods.  Numerical building
+estimate moments, set the shots and masks from the data and the kernel with
+:func:`guideline`, train, and sample through model methods.  Numerical building
 blocks remain available from their expert submodules.
 
 Importing this package turns on JAX float64
@@ -35,28 +35,27 @@ from .encoders import (
     SpinSymmetricEncoder,
     TwistedParityEncoder,
 )
-from .guidelines import Measurement, measure
+from .guidelines import guideline, mask_constants
 from .model import Ansatz, ConditionalModel
-from .training import Adaptation, TrainingConfig, train
+from .training import TrainingConfig, train
 
 __all__ = [
     "FORMATS",
     "PRECISIONS",
-    "Adaptation",
     "AngleEncoder",
     "Ansatz",
     "CollectivePhaseEncoder",
     "ConditionalModel",
     "Encoder",
     "EncoderCheck",
-    "Measurement",
     "ParityEncoder",
     "Precision",
     "SpinSymmetricEncoder",
     "TrainingConfig",
     "TwistedParityEncoder",
     "check_encoder",
-    "measure",
+    "guideline",
+    "mask_constants",
     "precision",
     "train",
 ]
