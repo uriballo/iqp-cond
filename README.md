@@ -36,7 +36,7 @@ result = ciqp.train(
     train,
     valid,
     seed=0,
-    config=ciqp.guideline(train, ciqp.TrainingConfig(steps=10)),
+    config=ciqp.TrainingConfig(steps=10),
 )
 params = result.best_params
 draws = model.sample(params, 100, seed=0)
@@ -52,7 +52,7 @@ Read [`USER_GUIDE.md`](USER_GUIDE.md) for shapes, training, setting shots and ma
 
 ## API map
 
-- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder`, `guideline`, which sets the reference samples (shots) per update to the data size and the masks from the data and the kernel, `mask_constants`, the per-cell constants behind the mask count, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, accepted by every `precision=` argument.
+- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder`, `guideline`, the reference samples (shots) and masks `train` uses for each (condition, bandwidth) cell, the shots equal to the condition's training rows and the masks from the data and the kernel, `mask_constants`, the per-cell constants behind the mask count, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, accepted by every `precision=` argument.
 - `iqp_cond.encoders`: the `Encoder` and `ExactEncoder` protocols and every built-in encoder, one module per family (`product`, `symmetric`).
 - `model`: moment estimation, MMD evaluation, exact probabilities, and sampling are methods on `ConditionalModel`.
 - `iqp_cond.estimator`, `iqp_cond.initialization`, `iqp_cond.operators`, and `iqp_cond.simulation`: numerical routines and circuit construction for advanced workflows.

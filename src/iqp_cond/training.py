@@ -13,6 +13,7 @@ the fit. Validation uses fixed randomness so checkpoint scores stay comparable.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -25,6 +26,7 @@ import optax
 from ._precision import Precision, _rounding_key, resolve_precision
 from .encoders import Encoder
 from .encoders.base import _check_condition_pytree, _select_condition
+from .guidelines import guideline
 from .initialization import parameters_from_data
 from .loss import TargetMoments, _Entries, _mmd_entries, _mmd_from_entries, mmd
 from .model import ConditionalModel
@@ -56,16 +58,20 @@ class TrainingConfig:
     ``sigmas=None`` resolves through :meth:`resolved_sigmas` to the bodyness
     targets ``(2, n/4, 0.49 n)``; explicit ``sigmas`` are scalars or, for the
     anisotropic kernel, vectors of one bandwidth per visible qubit, all of one
-    shape.  ``n_ops`` and ``validation_n_ops`` default to 512 and
-    ``mc_samples`` and ``validation_mc_samples`` to 1000, hand-set sizes;
-    :func:`iqp_cond.guideline` sets the training ones from the data and the
-    kernel.  ``mask_refresh="cache"`` retains one mask bank per fit
+    shape.  ``mc_samples`` and ``n_ops``, the shots and masks of an update,
+    default to ``None``: :func:`train` then sets them per (condition,
+    bandwidth) cell by :func:`iqp_cond.guideline`, shots equal to the
+    condition's training rows and masks from the data and the kernel.  An
+    integer applies to every cell instead, so either may be fixed alone.
+    ``validation_n_ops`` and ``validation_mc_samples`` default to 512 and 1000.
+    ``mask_refresh="cache"`` retains one mask bank per fit
     instead of redrawing every step; both refresh modes select one
     condition-bandwidth objective cell per update.  See :func:`train`.
 
     ``n_ops`` and ``validation_n_ops`` give the number of nonidentity operator
     draws per condition and bandwidth. Step refresh uses direct fixed-width
-    sampling; cache refresh uses compressed operator banks.
+    sampling; cache refresh uses compressed operator banks of one width, so
+    it needs an integer ``n_ops``.
     The trainer selects one condition and one bandwidth uniformly before every
     update.  Under the default per-step refresh the trainer samples directly
     for that objective cell; cache refresh selects the matching slice from a
@@ -93,8 +99,8 @@ class TrainingConfig:
     final_learning_rate: float = 1e-3
     validation_interval: int = 25
     sigmas: tuple[float, ...] | None = None
-    n_ops: int = 512
-    mc_samples: int = 1_000
+    n_ops: int | None = None
+    mc_samples: int | None = None
     validation_n_ops: int = 512
     validation_mc_samples: int = 1_000
     precision: str | Precision = "fp64"
@@ -137,9 +143,11 @@ class TrainingConfig:
             and len({np.shape(sigma) for sigma in self.sigmas}) > 1
         ):
             raise ValueError("sigmas must be all scalars or all vectors of one length")
-        if self.n_ops < 1 or self.validation_n_ops < 1:
+        if (self.n_ops is not None and self.n_ops < 1) or self.validation_n_ops < 1:
             raise ValueError("n_ops and validation_n_ops must be positive")
-        if self.mc_samples < 2 or self.validation_mc_samples < 2:
+        if (
+            self.mc_samples is not None and self.mc_samples < 2
+        ) or self.validation_mc_samples < 2:
             raise ValueError(
                 "mc_samples and validation_mc_samples must be at least two",
             )
@@ -153,6 +161,8 @@ class TrainingConfig:
                 f"unknown mask_refresh: {self.mask_refresh!r}; "
                 f"expected {STEP!r} or {CACHE!r}",
             )
+        if self.mask_refresh == CACHE and self.n_ops is None:
+            raise ValueError("cache refresh needs an integer n_ops")
 
 
 @dataclass(frozen=True)
@@ -326,8 +336,7 @@ def _make_training_steps(
     optimizer: optax.GradientTransformation,
     random_key: jax.Array,
     sigmas: jnp.ndarray,
-    n_samples: int,
-    n_ops: int,
+    settings: tuple[tuple[int, int], ...],
 ) -> Callable:
     """Compile a scan of updates, one (condition, bandwidth) cell per update.
 
@@ -335,10 +344,15 @@ def _make_training_steps(
     rows on the device, so one program serves every condition.  Under
     per-step refresh the bandwidth indexes ``sigmas``; under cache refresh it
     switches between the bank's bandwidths, whose evaluated widths differ.
-    ``n_samples`` and ``n_ops`` fix the program's shapes.
+    ``settings`` lists the distinct ``(shots, masks)`` pairs of the cells,
+    which fix the shapes of the loss.  Each update's setting index switches
+    to its pair, so the program traces one branch per pair and runs only the
+    selected one.
     """
 
     def cell_loss(
+        n_samples: int,
+        n_ops: int,
         params: jnp.ndarray,
         encoders: Encoder,
         bank: OperatorBank | TargetMoments | None,
@@ -350,7 +364,9 @@ def _make_training_steps(
     ) -> jnp.ndarray:
         encoder = _select_condition(encoders, condition)
         if isinstance(bank, TargetMoments):
-            return _moment_cell_loss(params, encoder, bank, step, condition, bandwidth)
+            return _moment_cell_loss(
+                n_samples, n_ops, params, encoder, bank, step, condition, bandwidth
+            )
         target_batch = targets[condition, batch[condition]][None]
 
         def loss(**mask_source: object) -> jnp.ndarray:
@@ -379,7 +395,9 @@ def _make_training_steps(
             ],
         )
 
-    def _moment_cell_loss(params, encoder, targets, step, condition, bandwidth):
+    def _moment_cell_loss(
+        n_samples, n_ops, params, encoder, targets, step, condition, bandwidth
+    ):
         """One (condition, bandwidth) cell of a moment target.
 
         Cache refresh evaluates the pool's cell; step refresh draws
@@ -426,6 +444,22 @@ def _make_training_steps(
             [lambda index=index: cell(index) for index in range(pool.n_bandwidths)],
         )
 
+    def setting_loss(
+        params, encoders, bank, targets, step, condition, bandwidth, setting, batch
+    ):
+        return jax.lax.switch(
+            setting,
+            [functools.partial(cell_loss, *pair) for pair in settings],
+            params,
+            encoders,
+            bank,
+            targets,
+            step,
+            condition,
+            bandwidth,
+            batch,
+        )
+
     loss_scaled = resolve_precision(config.precision).loss_scaled
 
     @jax.jit
@@ -436,12 +470,12 @@ def _make_training_steps(
         encoders: Encoder,
         bank: OperatorBank | None,
         targets: jnp.ndarray | None,
-        cells: tuple[jax.Array, jax.Array, jax.Array, jax.Array | None],
+        cells: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None],
     ):
         def update(carry, cell):
             current_params, current_state, (scale, finite_run) = carry
             if not loss_scaled:
-                loss, gradient = jax.value_and_grad(cell_loss)(
+                loss, gradient = jax.value_and_grad(setting_loss)(
                     current_params,
                     encoders,
                     bank,
@@ -460,7 +494,7 @@ def _make_training_steps(
                     jnp.array(True),
                 )
             scaled_loss, scaled_gradient = jax.value_and_grad(
-                lambda *arguments: cell_loss(*arguments) * scale
+                lambda *arguments: setting_loss(*arguments) * scale
             )(current_params, encoders, bank, targets, *cell)
             gradient = scaled_gradient / scale
             finite = jnp.all(jnp.isfinite(gradient))
@@ -560,10 +594,13 @@ def train(
     ``config.mask_refresh`` selects how the training masks are drawn.  Both
     modes pick one condition and one bandwidth uniformly per update, so each
     update is unbiased for the condition-balanced arithmetic-mean multiscale
-    MMD.  ``"step"``, the default, draws ``config.n_ops`` masks directly in JAX
-    for the selected objective cell before every compiled step.  ``"cache"``
-    draws one full compressed NumPy bank and selects the corresponding cached
-    cell for each update.
+    MMD.  ``"step"``, the default, draws the cell's masks directly in JAX
+    before every compiled step.  ``"cache"`` draws one full compressed NumPy
+    bank and selects the corresponding cached cell for each update.
+
+    Each update uses its cell's shots and masks, from
+    :func:`iqp_cond.guideline` on the training targets unless
+    ``config.mc_samples`` or ``config.n_ops`` fixes them.
 
     Without ``initial_params`` the parameters start from the mean-covariance
     prescription applied to the pooled training conditions, with seeded noise on
@@ -578,7 +615,7 @@ def train(
     cells, step refresh draws ``config.n_ops`` of a cell's masks per update in
     proportion to their weights, and validation evaluates every mask of the
     validation moments.  The bandwidths then come from the training bank, and
-    ``initial_params`` is required.
+    ``initial_params`` and integer ``mc_samples`` and ``n_ops`` are required.
     """
     moments = isinstance(training_targets, TargetMoments)
     if not moments:
@@ -587,6 +624,8 @@ def train(
     _validate_training_inputs(model, training_targets, validation_targets)
     if moments and initial_params is None:
         raise ValueError("moment targets need initial_params")
+    if moments and (config.mc_samples is None or config.n_ops is None):
+        raise ValueError("moment targets need integer mc_samples and n_ops")
 
     encoders = model.encoder
     n_conditions = encoders.n_conditions
@@ -608,7 +647,10 @@ def train(
     if moments:
         # The moment source carries its own masks and replaces the batches.
         bank, sample_targets, batch_indices = training_targets, None, None
+        shots = np.full((n_conditions, len(sigmas)), config.mc_samples)
+        masks = np.full((n_conditions, len(sigmas)), config.n_ops)
     else:
+        shots, masks = guideline(training_targets, config)
         bank = (
             operator_bank(sigmas, config.n_ops, n_conditions, model.visible, seed)
             if config.mask_refresh == CACHE
@@ -618,14 +660,19 @@ def train(
         batch_indices = jnp.asarray(
             _batch_schedule(n_conditions, training_targets.shape[1], config, seed)
         )
+    settings, cell_settings = np.unique(
+        np.stack([shots, masks], -1).reshape(-1, 2), axis=0, return_inverse=True
+    )
+    setting_indices = cell_settings.reshape(shots.shape)[
+        condition_indices, bandwidth_indices
+    ]
     training_steps = _make_training_steps(
         model,
         config,
         optimizer,
         jax.random.PRNGKey(seed),
         jnp.asarray(sigmas, dtype=jnp.float64),
-        config.mc_samples,
-        config.n_ops,
+        tuple((int(n_samples), int(n_ops)) for n_samples, n_ops in settings),
     )
 
     evaluate_validation = _make_validation(
@@ -669,6 +716,7 @@ def train(
                 jnp.arange(start, stop),
                 jnp.asarray(condition_indices[start:stop]),
                 jnp.asarray(bandwidth_indices[start:stop]),
+                jnp.asarray(setting_indices[start:stop]),
                 None if batch_indices is None else batch_indices[start:stop],
             ),
         )

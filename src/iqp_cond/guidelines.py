@@ -1,11 +1,12 @@
-"""Shots and masks per training step, from the data and the kernel.
+"""Shots and masks per training cell, from the data and the kernel.
 
-The guideline sets the two Monte Carlo sizes of a step:
+Each update draws one (condition, bandwidth) cell, and the guideline sets the
+two Monte Carlo sizes of that cell's update:
 
-shots, ``TrainingConfig.mc_samples``
-    ``S = N``, the number of training rows per condition.  The model side of
-    the loss is then resolved as finely as the data side.
-masks, ``TrainingConfig.n_ops``
+shots
+    ``S = N``, the number of training rows of the condition.  The model side
+    of the loss is then resolved as finely as the data side.
+masks
     ``R = ceil(C)``, at least 2, with
     ``C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]``.  Here
     ``a`` and ``b`` are independent draws from the kernel's mask law,
@@ -14,16 +15,14 @@ masks, ``TrainingConfig.n_ops``
     of the data's centred kernel Gram matrix rebuilt from ``R`` masks, so
     ``R = C`` rebuilds it to a relative error of one.
 
-Each update draws one (condition, bandwidth) cell and its masks from that
-bandwidth's law, so ``C`` is computed per cell on that condition's rows.  The
-guideline uses the mean over the cells, the expected ``C`` of the trainer's
-uniform cell draw.
+``C`` is computed per cell, on the condition's rows and under the bandwidth's
+mask law, the law the trainer draws that cell's masks from.
 """
 
 from __future__ import annotations
 
-import dataclasses
-import math
+import warnings
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -31,7 +30,9 @@ import numpy as np
 
 from .exact import _walsh_hadamard
 from .operators import mmd_operator_probability, sample_nonidentity_masks_jax
-from .training import TrainingConfig
+
+if TYPE_CHECKING:
+    from .training import TrainingConfig
 
 __all__ = ["guideline", "mask_constants"]
 
@@ -128,20 +129,36 @@ def guideline(
     config: TrainingConfig,
     *,
     seed: int = 0,
-) -> TrainingConfig:
-    """Return ``config`` with the guideline's shots and masks.
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the shots and masks :func:`iqp_cond.train` uses per cell.
 
-    ``mc_samples`` becomes the number of training rows per condition and
-    ``n_ops`` the ceiling of the mean of :func:`mask_constants` over the
-    cells, at least 2, for the bandwidths ``config`` resolves.  The other
-    fields, the validation budgets included, are kept.
+    Both arrays have shape ``(conditions, bandwidths)``, for the bandwidths
+    ``config`` resolves.  The shots are the condition's number of training
+    rows and the masks ``ceil(C)``, at least 2, with ``C`` from
+    :func:`mask_constants`.  An integer ``config.mc_samples`` or
+    ``config.n_ops`` replaces the guideline's value in every cell.
+
+    A cell whose ``C`` reaches half its ``N`` warns.  For data that are pure
+    sampling noise ``C + 1`` is about ``N``, so ``C >= N / 2`` is a heuristic
+    for a bandwidth that mostly sees the noise of the finite sample; it only
+    triggers the warning and does not change the masks.
     """
     targets = np.asarray(training_targets, dtype=np.float64)
-    constants = mask_constants(
-        targets, config.resolved_sigmas(targets.shape[-1]), seed=seed
-    )
-    return dataclasses.replace(
-        config,
-        mc_samples=targets.shape[1],
-        n_ops=max(2, math.ceil(constants.mean())),
-    )
+    n_conditions, n_rows, n_visible = targets.shape
+    sigmas = config.resolved_sigmas(n_visible)
+    shape = (n_conditions, len(sigmas))
+    shots = np.full(shape, config.mc_samples or n_rows)
+    if config.n_ops is not None:
+        return shots, np.full(shape, config.n_ops)
+    constants = mask_constants(targets, sigmas, seed=seed)
+    for condition, bandwidth in zip(*np.nonzero(constants >= n_rows / 2), strict=True):
+        warnings.warn(
+            f"condition {condition}, bandwidth {bandwidth} "
+            f"(sigma {np.round(sigmas[bandwidth], 3)}): C = "
+            f"{constants[condition, bandwidth]:.1f} with N = {n_rows} training "
+            "rows; this bandwidth mostly sees the sampling noise of the data, "
+            "and a wider bandwidth may serve better",
+            UserWarning,
+            stacklevel=2,
+        )
+    return shots, np.maximum(2, np.ceil(constants)).astype(np.int64)

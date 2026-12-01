@@ -62,18 +62,17 @@ Targets are numeric bitstrings arranged as `(conditions, examples, visible_qubit
 rng = np.random.default_rng(0)
 training_targets = rng.integers(0, 2, (n_conditions, 256, n_qubits))
 validation_targets = rng.integers(0, 2, (n_conditions, 64, n_qubits))
-config = ciqp.guideline(training_targets, ciqp.TrainingConfig(steps=50))
 result = ciqp.train(
     model,
     training_targets,
     validation_targets,
     seed=0,
-    config=config,
+    config=ciqp.TrainingConfig(steps=50),
 )
 params = result.best_params
 ```
 
-`TrainingConfig` controls optimizer and Monte Carlo budgets. Defaults are 2000 updates, batch size 256, learning rates from `1e-2` to `1e-3`, validation every 25 steps, 512 operator draws, and 1000 reference samples for both training and validation; these are hand-set sizes, and `ciqp.guideline` sets the training ones from the data and the kernel (see "Setting shots and masks" below). The default bandwidth schedule is derived from visible width; `sigmas` sets it explicitly, as scalars for the Hamming-RBF kernel or as vectors with one bandwidth per visible qubit for the anisotropic kernel `exp(-sum_i [x_i != y_i] / (2 sigma_i^2))`, all of one shape. `mask_refresh="step"` draws `n_ops` nonidentity masks directly for each selected objective cell; use `mask_refresh="cache"` to retain a compressed bank for the fit. Reduced precision (`precision`) and streamed samples (`sample_chunk`) are optional memory/performance controls; the precision policies are listed under "Ancillas, precision, and common limits" below.
+`TrainingConfig` controls optimizer and Monte Carlo budgets. Defaults are 2000 updates, batch size 256, learning rates from `1e-2` to `1e-3`, validation every 25 steps, and 512 operator draws and 1000 reference samples for validation. The training shots and masks, `mc_samples` and `n_ops`, default to `None`: `train` then sets them per (condition, bandwidth) cell from the data and the kernel (see "Setting shots and masks" below). The default bandwidth schedule is derived from visible width; `sigmas` sets it explicitly, as scalars for the Hamming-RBF kernel or as vectors with one bandwidth per visible qubit for the anisotropic kernel `exp(-sum_i [x_i != y_i] / (2 sigma_i^2))`, all of one shape. `mask_refresh="step"` draws `n_ops` nonidentity masks directly for each selected objective cell; use `mask_refresh="cache"` to retain a compressed bank for the fit, which needs an integer `n_ops`. Reduced precision (`precision`) and streamed samples (`sample_chunk`) are optional memory/performance controls; the precision policies are listed under "Ancillas, precision, and common limits" below.
 
 If `initial_params` is omitted, initialization uses pooled training data and a mean-covariance prescription, with seeded noise for generator rows involving ancillas. Otherwise provide a finite vector of shape `(n_parameters,)`.
 
@@ -81,17 +80,22 @@ If `initial_params` is omitted, initialization uses pooled training data and a m
 
 ## Setting shots and masks
 
-Each update estimates the loss of one (condition, bandwidth) cell from `mc_samples` reference samples, the shots, and `n_ops` masks. `ciqp.guideline(training_targets, config)` returns `config` with both set from the data and the kernel:
+Each update estimates the loss of one (condition, bandwidth) cell from a number of reference samples, the shots, and a number of masks. Since 0.11.0 `train` sets both per cell by default, from the data and the kernel:
 
-- shots: `mc_samples = N`, the number of training rows per condition, so the model side of the loss is resolved as finely as the data side;
-- masks: `n_ops = R = ceil(C)`, at least 2, where `C` counts the masks the kernel needs to describe the training data.
+- shots: `S = N`, the number of training rows of the condition, so the model side of the loss is resolved as finely as the data side;
+- masks: `R = ceil(C)`, at least 2, where `C` counts the masks the kernel needs to describe that condition's training data at that bandwidth.
+
+Each update then uses its own cell's `S` and `R`. An integer `mc_samples` or `n_ops` in `TrainingConfig` overrides the guideline for every cell, and either may be fixed alone. `ciqp.guideline(training_targets, config)` returns the shots and masks `train` will use, as integer arrays shaped `(conditions, bandwidths)`. Moment targets need integer `mc_samples` and `n_ops`, and cache refresh an integer `n_ops`.
 
 `C` is defined by `C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]`. Here `a` and `b` are independent masks from the bandwidth's mask law, `chi_a(x) = (-1)^(a.x)`, and the variances and covariances are over the training rows. `C / R` is the expected relative squared Frobenius error of the data's centred kernel Gram matrix rebuilt from `R` masks, so `R = C` rebuilds it to a relative error of one.
 
-`ciqp.mask_constants(training_targets, sigmas)` returns `C` for every cell, shaped `(conditions, bandwidths)`, each on its condition's rows and under the mask law the trainer draws that bandwidth's masks from. `guideline` takes their mean, the expected `C` of the trainer's uniform cell draw. Up to 20 visible qubits every mask is enumerated with its weight. Above, each cell draws 512 masks three times independently and takes the median; the covariance average uses distinct draws only, which are the independent pairs. The guideline needs raw-sample targets and leaves the validation budgets unchanged.
+`ciqp.mask_constants(training_targets, sigmas)` returns `C` for every cell, shaped `(conditions, bandwidths)`, each on its condition's rows and under the mask law the trainer draws that bandwidth's masks from. Up to 20 visible qubits every mask is enumerated with its weight. Above, each cell draws 512 masks three times independently and takes the median; the covariance average uses distinct draws only, which are the independent pairs. The guideline needs raw-sample targets and leaves the validation budgets unchanged.
+
+If the data were pure sampling noise, `C + 1` would be about `N`. A cell with `C >= N / 2` therefore raises a `UserWarning` naming the condition, the bandwidth, `C` and `N`: that bandwidth mostly sees the sampling noise of the finite data, and a wider bandwidth may serve better. The threshold is a heuristic for the warning only; the cell still trains with `R = ceil(C)` masks.
 
 ```python
-config = ciqp.guideline(training_targets, ciqp.TrainingConfig(steps=500))
+config = ciqp.TrainingConfig(steps=500)
+shots, masks = ciqp.guideline(training_targets, config)
 result = ciqp.train(model, training_targets, validation_targets, seed=0, config=config)
 ```
 

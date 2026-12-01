@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import warnings
 
 import jax
 import numpy as np
@@ -11,7 +12,9 @@ import pytest
 
 import iqp_cond as ciqp
 from iqp_cond.guidelines import _exact_constant, _sampled_constant
+from iqp_cond.loss import mmd
 from iqp_cond.operators import mmd_operator_probability, sample_nonidentity_masks_jax
+from iqp_cond.training import _bandwidth_schedule, _batch_schedule, _condition_schedule
 
 
 def correlated_rows(rng: np.random.Generator, n_rows: int, n_qubits: int) -> np.ndarray:
@@ -93,33 +96,118 @@ def test_wide_registers_sample_the_masks() -> None:
     assert ciqp.mask_constants(rows[None], (sigma,), seed=4)[0, 0] == constant
 
 
-def test_guideline_sets_shots_per_condition_and_trains() -> None:
-    n_qubits, n_rows = 5, 64
+def conditional_rows(n_rows: int, n_qubits: int) -> np.ndarray:
+    """A correlated and a uniform condition, whose mask constants differ."""
     rng = np.random.default_rng(4)
-    training = np.stack(
-        [correlated_rows(rng, n_rows, n_qubits), rng.integers(0, 2, (n_rows, n_qubits))]
-    ).astype(np.float64)
-    validation = rng.integers(0, 2, (2, 32, n_qubits))
-    base = ciqp.TrainingConfig(steps=4, batch_size=16, validation_interval=2)
-    sigmas = base.resolved_sigmas(n_qubits)
-    constants = ciqp.mask_constants(training, sigmas)
+    return np.stack(
+        [
+            correlated_rows(rng, n_rows, n_qubits),
+            rng.integers(0, 2, (n_rows, n_qubits)).astype(np.float64),
+        ]
+    )
+
+
+def test_guideline_sets_shots_and_masks_per_cell() -> None:
+    training = conditional_rows(64, 5)
+    config = ciqp.TrainingConfig(sigmas=(1.0, 2.5))
+    constants = ciqp.mask_constants(training, config.sigmas)
     for condition in range(2):
         assert np.array_equal(
             constants[condition],
-            ciqp.mask_constants(training[condition][None], sigmas)[0],
+            ciqp.mask_constants(training[condition][None], config.sigmas)[0],
         )
-    assert not np.allclose(constants[0], constants[1])
 
-    config = ciqp.guideline(training, base)
-    assert config.mc_samples == n_rows
-    assert config.n_ops == max(2, math.ceil(constants.mean()))
-    assert dataclasses.replace(config, mc_samples=1_000, n_ops=512) == base
+    shots, masks = ciqp.guideline(training, config)
+    assert np.array_equal(shots, np.full((2, 2), 64))
+    assert np.array_equal(masks, np.maximum(2, np.ceil(constants)))
+    assert len(np.unique(masks)) > 1
 
+    shots, masks = ciqp.guideline(training, dataclasses.replace(config, n_ops=7))
+    assert np.array_equal(shots, np.full((2, 2), 64))
+    assert np.array_equal(masks, np.full((2, 2), 7))
+    shots, _ = ciqp.guideline(training, dataclasses.replace(config, mc_samples=5))
+    assert np.array_equal(shots, np.full((2, 2), 5))
+
+
+def test_guideline_warns_when_a_cell_sees_sampling_noise() -> None:
+    """Uniform rows at a narrow bandwidth give ``C`` near ``N``."""
+    rng = np.random.default_rng(0)
+    uniform = rng.integers(0, 2, (1, 64, 8)).astype(np.float64)
+    narrow = ciqp.TrainingConfig(sigmas=(0.6,))
+    assert ciqp.mask_constants(uniform, narrow.sigmas)[0, 0] >= 32
+    with pytest.warns(
+        UserWarning, match=r"condition 0, bandwidth 0 \(sigma 0.6\): C = .* N = 64"
+    ):
+        _, masks = ciqp.guideline(uniform, narrow)
+    assert masks[0, 0] == math.ceil(ciqp.mask_constants(uniform, narrow.sigmas)[0, 0])
+
+    correlated = correlated_rows(rng, 64, 8)[None]
+    wide = ciqp.TrainingConfig(sigmas=(2.0,))
+    assert ciqp.mask_constants(correlated, wide.sigmas)[0, 0] < 32
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ciqp.guideline(correlated, wide)
+
+
+def angle_model(n_qubits: int) -> ciqp.ConditionalModel:
     angles = np.linspace(0.3, 1.2, 2)[:, None, None] * np.ones((2, 1, n_qubits))
-    model = ciqp.ConditionalModel(
+    return ciqp.ConditionalModel(
         ciqp.Ansatz.complete(n_qubits),
         ciqp.AngleEncoder(angles, axes=("Y" * n_qubits,)),
     )
-    result = ciqp.train(model, training, validation, seed=0, config=config)
+
+
+def test_each_update_uses_its_cells_shots_and_masks() -> None:
+    """At a negligible learning rate every update's loss is its cell's MMD.
+
+    Each loss is rebuilt from the initial parameters with that cell's shots and
+    masks; a different mask count draws different masks and misses it.
+    """
+    n_qubits, seed = 5, 3
+    training = conditional_rows(64, n_qubits)
+    config = ciqp.TrainingConfig(
+        steps=12,
+        batch_size=16,
+        validation_interval=12,
+        learning_rate=1e-12,
+        final_learning_rate=1e-12,
+        sigmas=(1.0, 2.5),
+    )
+    model = angle_model(n_qubits)
+    params = np.linspace(-0.2, 0.2, model.ansatz.n_parameters)
+    result = ciqp.train(
+        model, training, training, seed=seed, config=config, initial_params=params
+    )
+
+    shots, masks = ciqp.guideline(training, config)
+    conditions = _condition_schedule(2, config.steps, seed)
+    bandwidths = _bandwidth_schedule(2, config.steps, seed)
+    batches = _batch_schedule(2, 64, config, seed)
+    for step, (condition, bandwidth) in enumerate(
+        zip(conditions, bandwidths, strict=True)
+    ):
+        expected = mmd(
+            params,
+            model.generators,
+            model.encoder.select(condition),
+            training[condition, batches[step, condition]][None],
+            jax.random.fold_in(jax.random.PRNGKey(seed), step),
+            sigmas=(config.sigmas[bandwidth],),
+            n_ops=int(masks[condition, bandwidth]),
+            n_samples=int(shots[condition, bandwidth]),
+            shared_samples=True,
+        ).loss
+        assert result.train_losses[step] == pytest.approx(float(expected), rel=1e-9)
+    assert len(set(zip(conditions, bandwidths, strict=True))) == 4
+
+
+def test_default_training_runs_on_the_guideline() -> None:
+    n_qubits = 5
+    training = conditional_rows(64, n_qubits)
+    validation = np.random.default_rng(5).integers(0, 2, (2, 32, n_qubits))
+    config = ciqp.TrainingConfig(steps=4, batch_size=16, validation_interval=2)
+    result = ciqp.train(
+        angle_model(n_qubits), training, validation, seed=0, config=config
+    )
     assert np.all(np.isfinite(result.train_losses))
     assert np.isfinite(result.best_validation_loss)

@@ -9,8 +9,8 @@ basis sampling and amplitude-ratio queries; that requirement is the
 
 The compact public API covers the full workflow: build a
 :class:`ConditionalModel` from an :class:`Ansatz` and an :class:`Encoder`,
-estimate moments, set the shots and masks from the data and the kernel with
-:func:`guideline`, train, and sample through model methods.  Numerical building
+estimate moments, train with the shots and masks :func:`guideline` sets per
+cell from the data and the kernel, and sample through model methods.  Numerical building
 blocks remain available from their expert submodules.
 
 Importing this package turns on JAX float64

@@ -381,8 +381,7 @@ def test_compiled_cell_matches_the_selected_condition_objective(
         optimizer,
         key,
         sigmas,
-        config.mc_samples,
-        config.n_ops,
+        ((config.mc_samples, config.n_ops),),
     )
     step, condition, bandwidth = 3, 1, 1
     _, _, _, losses, _, _ = training_steps(
@@ -396,6 +395,7 @@ def test_compiled_cell_matches_the_selected_condition_objective(
             jnp.asarray([step]),
             jnp.asarray([condition]),
             jnp.asarray([bandwidth]),
+            jnp.asarray([0]),
             jnp.asarray(batch_indices[step : step + 1]),
         ),
     )
@@ -492,9 +492,9 @@ def test_training_config_defaults_follow_the_library_protocol() -> None:
     config = ciqp.TrainingConfig()
     assert config.steps == 2000
     assert config.batch_size == 256
-    assert config.n_ops == 512
+    assert config.n_ops is None
     assert config.validation_n_ops == 512
-    assert config.mc_samples == 1000
+    assert config.mc_samples is None
     assert config.validation_mc_samples == 1000
     assert config.precision == "fp64"
     assert config.mask_refresh == STEP
