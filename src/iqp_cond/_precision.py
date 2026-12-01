@@ -323,9 +323,10 @@ class Precision:
                 raise ValueError(
                     f"unknown format {name!r} for {knob}; expected one of {FORMATS}"
                 )
-            if name in _BLOCK_FORMATS and knob != "gemm_inputs":
+            if name in _BLOCK_FORMATS and knob not in ("gemm_inputs", "phase_gradient"):
                 raise ValueError(
-                    f"block-scaled {name!r} applies only to gemm_inputs, not {knob}"
+                    f"block-scaled {name!r} applies only to gemm_inputs and "
+                    f"phase_gradient, not {knob}"
                 )
         if self.accumulation not in ("hardware", "blocked"):
             raise ValueError(
@@ -539,7 +540,8 @@ def _contraction(
 
     def backward(residual, cotangent):
         characters, gradient_key, accumulate_key = residual
-        cotangent = rounded(cotangent, phase_gradient, gradient_key)
+        # Blocks run along the axis the backward product sums over, the samples.
+        cotangent = rounded(cotangent.T, phase_gradient, gradient_key).T
         if accumulation == "blocked" and backward_accumulate not in (
             None,
             "fp64",
