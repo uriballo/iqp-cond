@@ -11,7 +11,14 @@ import pytest
 from fp64_golden import inputs
 
 from iqp_cond import precision
-from iqp_cond._precision import _DTYPES, _SCALED, _cast, _has_product, _scaled_operand, quantize
+from iqp_cond._precision import (
+    _DTYPES,
+    _SCALED,
+    _cast,
+    _has_product,
+    _scaled_operand,
+    quantize,
+)
 from iqp_cond.loss import mmd
 
 RECIPE = dict(
@@ -112,6 +119,8 @@ SETTINGS = {
     "pow2-scaled fp8 inputs": RECIPE | dict(gemm_inputs="fp8_e4m3", scaling="pow2"),
     "mxfp8 inputs": RECIPE | dict(gemm_inputs="mxfp8"),
     "nvfp4 inputs": RECIPE | dict(gemm_inputs="nvfp4"),
+    "nvfp4 backward input": RECIPE | dict(phase_gradient="nvfp4"),
+    "mxfp4 backward input": RECIPE | dict(phase_gradient="mxfp4"),
     "uniform with backward fields": dict(
         gemm_inputs="fp8_e4m3",
         gemm_accumulate="fp32",

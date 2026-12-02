@@ -720,6 +720,14 @@ def _native_dot(
     rounds to the format and the product runs in its own dtype.
     """
     wide = x.dtype
+    if dimensions == _BACKWARD and name in _BLOCK_FORMATS:
+        # Blocks run along the samples, the axis the backward product sums over.
+        if fast:
+            return _scaled_product(characters.T, x.T, name).astype(wide)
+        x = _cast(x.T, name, scaling).T
+        return jax.lax.dot_general(
+            characters.astype(wide), x, dimensions, precision=jax.lax.Precision.HIGHEST
+        )
     if not fast:
         x = _cast(x, name, scaling)
         return jax.lax.dot_general(
