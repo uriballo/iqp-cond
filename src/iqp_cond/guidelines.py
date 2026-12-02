@@ -40,19 +40,42 @@ __all__ = ["gram_constants", "guideline"]
 _ENUMERATED_QUBITS = 20
 
 
-def _sampled_constant(rows: np.ndarray, masks: np.ndarray) -> float:
-    """``C`` from observable masks drawn from the law, one row each.
+def _drawn_constant(
+    rows: np.ndarray, sigma, masks: np.ndarray, block: int = 4096
+) -> float:
+    """``C`` from the rows' Gram matrix (pairs) and drawn ``masks`` (single observables).
 
-    The denominator averages the covariances of distinct draws only, which are
-    the independent pairs; the diagonal would bias ``C`` downwards.
+    Averaged over pairs of observables at their weights, ``Cov(chi_a, chi_b)^2``
+    is the mean squared entry of the centred Gram matrix of the rows, so the
+    denominator is exact.  The kernel of the nonidentity law is
+    ``(prod_i (1 - 2 p_i)^[x_i != y_i] - prod_i (1 - p_i)) / (1 - prod_i (1 - p_i))``,
+    evaluated ``block`` rows at a time.  Only the numerator, a mean of numbers
+    in ``[0, 1]``, uses the drawn ``masks``.
     """
-    parities = 1.0 - 2.0 * np.mod(rows @ masks.T, 2.0)
-    t = parities.mean(0)
-    covariance = parities.T @ parities / len(rows) - np.outer(t, t)
-    off_diagonal = ~np.eye(len(masks), dtype=bool)
-    return float(
-        np.mean((1.0 - t**2) ** 2) / np.mean(covariance[off_diagonal] ** 2) - 1.0
+    n_rows, n = rows.shape
+    p = np.broadcast_to(
+        np.asarray(mmd_operator_probability(sigma), dtype=np.float64), (n,)
     )
+    log_q = np.log1p(-2.0 * p)
+    identity = np.prod(1.0 - p)
+    weights = rows @ log_q
+    row_sums, squares = np.zeros(n_rows), 0.0
+    for lo in range(0, n_rows, block):
+        x = rows[lo : lo + block]
+        log_kernel = (
+            weights[lo : lo + block, None]
+            + weights[None, :]
+            - 2.0 * (x * log_q) @ rows.T
+        )
+        gram = (np.exp(log_kernel) - identity) / (1.0 - identity)
+        row_sums[lo : lo + block] = gram.sum(1)
+        squares += float(np.sum(gram**2))
+    # ||H K H||_F^2 with H the centring matrix, from the sums of K and K^2.
+    centred = (
+        squares - 2.0 / n_rows * np.sum(row_sums**2) + row_sums.sum() ** 2 / n_rows**2
+    )
+    t = (1.0 - 2.0 * np.mod(rows @ masks.T, 2.0)).mean(0)
+    return float(np.mean((1.0 - t**2) ** 2) / (centred / n_rows**2) - 1.0)
 
 
 def _exact_constant(rows: np.ndarray, sigma) -> float:
@@ -91,7 +114,7 @@ def gram_constants(
     training_targets: np.ndarray,
     sigmas: tuple,
     *,
-    n_masks: int = 512,
+    n_draws: int = 512,
     seed: int = 0,
 ) -> np.ndarray:
     """Return the Gram constant ``C`` for every (condition, bandwidth) cell.
@@ -100,8 +123,9 @@ def gram_constants(
     ``(conditions, examples, visible qubits)``, and ``sigmas`` the bandwidths,
     scalars or per-qubit vectors as in :class:`iqp_cond.TrainingConfig`.  Up to
     20 visible qubits every observable is enumerated with its weight.  Above,
-    each cell draws ``n_masks`` observables from the trainer's mask law, three times
-    independently from ``seed``, and takes the median.  The result has shape
+    the pair average comes from the rows' centred Gram matrix, exactly, and the
+    single-observable average from ``n_draws`` observables drawn from the
+    trainer's mask law with ``seed``.  The result has shape
     ``(conditions, bandwidths)``.
     """
     targets = np.asarray(training_targets, dtype=np.float64)
@@ -109,18 +133,17 @@ def gram_constants(
         raise ValueError("training_targets must be rank three")
     n = targets.shape[2]
     constants = np.empty((len(targets), len(sigmas)))
-    keys = jax.random.split(jax.random.PRNGKey(seed), (*constants.shape, 3))
+    keys = jax.random.split(jax.random.PRNGKey(seed), constants.shape)
     for condition, bandwidth in np.ndindex(constants.shape):
         rows, sigma = targets[condition], sigmas[bandwidth]
         if n <= _ENUMERATED_QUBITS:
             constants[condition, bandwidth] = _exact_constant(rows, sigma)
             continue
-        draws = [
-            np.asarray(sample_nonidentity_masks_jax(key, n_masks, n, sigma)[0])
-            for key in keys[condition, bandwidth]
-        ]
-        constants[condition, bandwidth] = np.median(
-            [_sampled_constant(rows, masks) for masks in draws]
+        masks = sample_nonidentity_masks_jax(
+            keys[condition, bandwidth], n_draws, n, sigma
+        )[0]
+        constants[condition, bandwidth] = _drawn_constant(
+            rows, sigma, np.asarray(masks)
         )
     return constants
 

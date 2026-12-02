@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import iqp_cond as ciqp
-from iqp_cond.guidelines import _exact_constant, _sampled_constant
+from iqp_cond.guidelines import _drawn_constant, _exact_constant
 from iqp_cond.loss import mmd
 from iqp_cond.operators import mmd_operator_probability, sample_nonidentity_masks_jax
 from iqp_cond.training import _bandwidth_schedule, _batch_schedule, _condition_schedule
@@ -29,23 +29,16 @@ def sampled(rows: np.ndarray, sigma, n_masks: int, seed: int) -> float:
     masks = sample_nonidentity_masks_jax(
         jax.random.PRNGKey(seed), n_masks, rows.shape[1], sigma
     )[0]
-    return _sampled_constant(rows, np.asarray(masks))
-
-
-def test_sampled_constant_matches_the_reference() -> None:
-    """The precision study's ``kernel_rank(..., exact=True)`` gave this value."""
-    rng = np.random.default_rng(3)
-    rows = correlated_rows(rng, 300, 8)
-    masks = (rng.random((2000, 8)) < 0.25).astype(np.float64)
-    masks = masks[masks.sum(1) > 0][:256]
-    assert _sampled_constant(rows, masks) == pytest.approx(23.400046402945943, 1e-12)
+    return _drawn_constant(rows, sigma, np.asarray(masks), block=64)
 
 
 @pytest.mark.parametrize("sigma", [0.9, 1.6, (0.7, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0)])
-def test_sampled_constant_approaches_the_enumeration(sigma) -> None:
+def test_drawn_constant_approaches_the_enumeration(sigma) -> None:
+    """One draw of 512 lands within 2%: only the bounded single average is sampled."""
     rows = correlated_rows(np.random.default_rng(0), 500, 8)
-    estimate = np.median([sampled(rows, sigma, 2048, seed) for seed in range(3)])
-    assert estimate == pytest.approx(_exact_constant(rows, sigma), rel=0.05)
+    assert sampled(rows, sigma, 512, 0) == pytest.approx(
+        _exact_constant(rows, sigma), rel=0.02
+    )
 
 
 def test_uniform_variances_give_the_participation_ratio() -> None:
@@ -93,7 +86,7 @@ def test_wide_registers_sample_the_observables() -> None:
     rows[:, :5] = correlated_rows(rng, 400, 5)
     sigma = 2.0
     constant = ciqp.gram_constants(rows[None], (sigma,), seed=4)[0, 0]
-    assert constant == pytest.approx(_exact_constant(rows, sigma), rel=0.1)
+    assert constant == pytest.approx(_exact_constant(rows, sigma), rel=0.05)
     assert ciqp.gram_constants(rows[None], (sigma,), seed=4)[0, 0] == constant
 
 
