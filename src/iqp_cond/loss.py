@@ -50,6 +50,10 @@ __all__ = [
 ]
 
 _UNSET = object()
+# The checkpointed blocks keep their phases, named in the estimator, for the
+# backward pass: one (samples, observables) value per block instead of
+# recomputing the phase contraction once per checkpoint level.
+_SAVE_PHASES = jax.checkpoint_policies.save_only_these_names("phases")
 
 
 @dataclass(frozen=True)
@@ -307,8 +311,10 @@ def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
     One scan runs every block, the last padded with copies of the final row
     (so per-tensor scales see only real values), and ``valid`` marks each
     block's real rows; ``f`` must give the padding no weight.  The checkpoint
-    recomputes each block in the backward pass instead of keeping its
-    intermediates, so memory follows one block.  Blocks peeled off the scan
+    keeps each block's phases and recomputes its other intermediates (the
+    characters and flips, ``(rows, generators)`` each) in the backward pass, so
+    memory follows one block plus the ``(samples, observables)`` phases, and
+    the phase contraction runs once at any depth of nesting.  Blocks peeled off the scan
     would sit beside it at the top level, where XLA keeps several live at
     once.
     """
@@ -324,7 +330,7 @@ def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
         xs,
     )
     valid = (jnp.arange(n_chunks * chunk) < n_rows).reshape(n_chunks, chunk)
-    f = jax.checkpoint(f)
+    f = jax.checkpoint(f, policy=_SAVE_PHASES)
 
     def add(total, block):
         return jax.tree.map(jnp.add, total, f(params, *block)), None

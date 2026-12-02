@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.ad_checkpoint import checkpoint_name
 
 from ._layout import pad_visible_masks
 from ._precision import Precision, _Arithmetic, resolve_precision
@@ -173,7 +174,7 @@ def _phase_differences(
     sample_characters = 1.0 - 2.0 * sample_parities
     weighted_flips = -2.0 * flip_parities * params[None, :]
     phases = arithmetic.gemm(sample_characters, weighted_flips)
-    phases = arithmetic.round(phases, "phases")
+    phases = checkpoint_name(arithmetic.round(phases, "phases"), "phases")
     return phases.reshape(*leading, flip_parities.shape[0])
 
 

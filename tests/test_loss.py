@@ -584,7 +584,8 @@ def test_chunked_gradient_memory_follows_one_block() -> None:
 
     Peeling the first and remainder blocks off the scans left them beside the
     scans at the top level, where XLA kept them all live: about 34 blocks here
-    against about 5 with every block inside one scan.
+    against about 5 with every block inside one scan.  The checkpoints also
+    keep the (samples, observables) phases of every block.
     """
     n_qubits, n_rows, chunk = 40, 700, 256
     ansatz = ciqp.Ansatz.complete(n_qubits)
@@ -610,7 +611,9 @@ def test_chunked_gradient_memory_follows_one_block() -> None:
         jnp.zeros(ansatz.n_parameters), jax.random.PRNGKey(0)
     ).compile()
     block_bytes = chunk * ansatz.n_parameters * 8
-    assert compiled.memory_analysis().temp_size_in_bytes < 8 * block_bytes
+    padded_rows = -(-n_rows // chunk) * chunk
+    phase_bytes = padded_rows**2 * 8
+    assert compiled.memory_analysis().temp_size_in_bytes < 8 * block_bytes + phase_bytes
 
 
 def test_sample_chunk_must_be_positive() -> None:
