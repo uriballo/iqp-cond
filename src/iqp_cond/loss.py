@@ -302,7 +302,8 @@ def _mmd_entries(
 def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
     """Sum ``f(params, block, valid)`` over blocks of ``chunk`` rows of the pytree ``xs``.
 
-    One scan runs every block, the last zero-padded, and ``valid`` marks each
+    One scan runs every block, the last padded with copies of the final row
+    (so per-tensor scales see only real values), and ``valid`` marks each
     block's real rows; ``f`` must give the padding no weight.  The checkpoint
     recomputes each block in the backward pass instead of keeping its
     intermediates, so memory follows one block.  Blocks peeled off the scan
@@ -315,7 +316,7 @@ def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
     n_chunks = -(-n_rows // chunk)
     padding = n_chunks * chunk - n_rows
     blocks = jax.tree.map(
-        lambda x: jnp.pad(x, ((0, padding),) + ((0, 0),) * (x.ndim - 1)).reshape(
+        lambda x: jnp.pad(x, ((0, padding),) + ((0, 0),) * (x.ndim - 1), mode="edge").reshape(
             n_chunks, chunk, *x.shape[1:]
         ),
         xs,
@@ -363,9 +364,9 @@ def _mmd_from_entries(
     def condition_value(encoder: Encoder, entry: _Entries) -> jnp.ndarray:
         n_samples = entry.samples.shape[1]
 
-        def block_value(params, block, _valid):
-            # Padded observables carry zero weight.
+        def block_value(params, block, valid):
             masks, weights, target_means, target_squares = block
+            weights = jnp.where(valid, weights, 0.0)
 
             def sample_sums(params, samples, valid):
                 phases = _phase_differences(
