@@ -42,6 +42,14 @@ params = result.best_params
 draws = model.sample(params, 100, seed=0)
 ```
 
+## What's new in 0.11.0
+
+- `train` sets the reference samples and observables of each (condition, bandwidth) cell by default: `S = N`, the condition's training rows, and `R = ceil(C)`, at least 2, with `C` the Gram constant of the cell's data under the bandwidth's kernel. `ciqp.guideline` returns both, and `ciqp.gram_constants` returns `C`. A cell with `C >= N / 2` warns that its bandwidth mostly sees the sampling noise of the data.
+- Renamed: `mc_samples` to `n_reference_samples`, `n_ops` to `n_observables`, the validation budgets to `validation_n_reference_samples` and `validation_n_observables`, and `iqp_cond.operators.expected_bodyness_sigmas` to `expected_mean_weight_sigmas`.
+- Removed: `measure`, `Measurement`, `Adaptation` and `TrainingConfig.adapt`.
+- `observable_chunk` evaluates the observables in blocks, alone or with `sample_chunk`, in `TrainingConfig`, `mmd` and the validation MMD.
+- The block-scaled formats apply to `phase_gradient`, emulated and native.
+
 ## Learn the library
 
 Read [`USER_GUIDE.md`](USER_GUIDE.md) for shapes, training, setting reference samples and observables, inference, precision, and custom encoders. Then work through the notebooks:
@@ -52,7 +60,7 @@ Read [`USER_GUIDE.md`](USER_GUIDE.md) for shapes, training, setting reference sa
 
 ## API map
 
-- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder`, `guideline`, the reference samples and observables `train` uses for each (condition, bandwidth) cell, the reference samples equal to the condition's training rows and the observables from the data and the kernel, `gram_constants`, the per-cell Gram constants behind the observable count, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, accepted by every `precision=` argument.
+- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder`, `guideline` and `gram_constants`, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, accepted by every `precision=` argument. `guideline` returns the reference samples and observables `train` uses for each (condition, bandwidth) cell, and `gram_constants` the Gram constant `C` behind the observable count.
 - `iqp_cond.encoders`: the `Encoder` and `ExactEncoder` protocols and every built-in encoder, one module per family (`product`, `symmetric`).
 - `model`: moment estimation, MMD evaluation, exact probabilities, and sampling are methods on `ConditionalModel`.
 - `iqp_cond.estimator`, `iqp_cond.initialization`, `iqp_cond.operators`, and `iqp_cond.simulation`: numerical routines and circuit construction for advanced workflows.
