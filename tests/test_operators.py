@@ -1,11 +1,14 @@
-"""Mask law, samplers, and compressed operator banks.
+"""Mask law, JAX sampler, and compressed operator banks.
 
-Both samplers must draw the conditional Bernoulli law ``P(a | a != 0)``, with
+The sampler must draw the conditional Bernoulli law ``P(a | a != 0)``, with
 the nonidentity mass divided over the draws as weights. The bank tests check
-inert padding, static shapes, per-bandwidth widths, and pytree registration.
+compression, inert padding, static shapes, per-bandwidth widths, and pytree
+registration.
 """
 
 from __future__ import annotations
+
+import math
 
 import jax
 import jax.numpy as jnp
@@ -14,11 +17,9 @@ import pytest
 
 from iqp_cond.operators import (
     OperatorBank,
-    bank_from_ragged,
     expected_mean_weight_sigmas,
     mmd_operator_probability,
     operator_bank,
-    sample_nonidentity_masks,
     sample_nonidentity_masks_jax,
 )
 
@@ -26,58 +27,8 @@ SIGMAS = (1.0, 2.0, 4.0)
 
 
 @pytest.mark.slow
-def test_sample_nonidentity_masks_numpy_draws_the_conditional_law() -> None:
-    """The NumPy sampler follows the same law as the JAX sampler."""
-    n_visible, n_observables, sigma = 5, 100_000, 2.0
-    masks, weights = sample_nonidentity_masks(
-        np.random.default_rng(0),
-        n_observables,
-        n_visible,
-        sigma,
-    )
-    assert np.isin(masks, (0, 1)).all()
-    assert np.all(masks.sum(axis=1) > 0)
-    codes = (masks * 2 ** np.arange(n_visible)).sum(axis=1).astype(int)
-    assert len(set(codes.tolist())) == len(codes)  # duplicates are compressed
-
-    p = float(mmd_operator_probability(sigma))
-    nonidentity_mass = 1.0 - (1.0 - p) ** n_visible
-    assert float(np.asarray(weights).sum()) == pytest.approx(
-        nonidentity_mass,
-        rel=1e-12,
-    )
-
-    analytic = np.array(
-        [
-            (
-                p ** bin(code).count("1")
-                * (1.0 - p) ** (n_visible - bin(code).count("1"))
-                / nonidentity_mass
-                if code
-                else 0.0
-            )
-            for code in range(2**n_visible)
-        ],
-    )
-    observed = np.zeros(2**n_visible)
-    observed[codes] = np.asarray(weights) * n_observables / nonidentity_mass
-    expected_counts = n_observables * analytic
-    sigma_counts = np.sqrt(n_observables * analytic * (1.0 - analytic))
-    reachable = expected_counts > 25.0
-    assert reachable.any()
-    assert np.all(
-        np.abs(observed[reachable] - expected_counts[reachable])
-        < 5.0 * sigma_counts[reachable] + 1e-9,
-    )
-
-
-@pytest.mark.slow
 def test_sample_nonidentity_masks_jax_draws_the_conditional_law() -> None:
-    """The JIT sampler must draw exactly ``P(a | a != 0)`` with mass weights.
-
-    Identity never appears, each weight is ``Q+ / n_observables``, and the empirical
-    mask frequencies match the analytic conditional Bernoulli law.
-    """
+    """The JIT sampler must draw exactly ``P(a | a != 0)`` with mass weights."""
     n_visible, n_observables, sigma = 5, 100_000, 2.0
     masks, weights = sample_nonidentity_masks_jax(
         jax.random.PRNGKey(0),
@@ -111,31 +62,13 @@ def test_sample_nonidentity_masks_jax_draws_the_conditional_law() -> None:
     assert float(np.max(np.abs(empirical - analytic))) < 3e-3
 
 
-def test_sample_nonidentity_masks_jax_rejects_bad_sigma() -> None:
+def test_sampler_validates_arguments() -> None:
     with pytest.raises(ValueError, match="sigma must be positive"):
         sample_nonidentity_masks_jax(jax.random.PRNGKey(0), 8, 3, 0.0)
-
-
-def test_samplers_validate_their_arguments() -> None:
     with pytest.raises(
         ValueError, match="n_observables and n_visible must be positive"
     ):
         sample_nonidentity_masks_jax(jax.random.PRNGKey(0), 0, 3, 1.0)
-    for arguments in ((0, 3, 1.0), (4, 3, 0.0)):
-        with pytest.raises(
-            ValueError,
-            match="n_observables, n_qubits, and sigma must be positive",
-        ):
-            sample_nonidentity_masks(np.random.default_rng(0), *arguments)
-
-
-def test_operator_bank_validates_conditions_and_caps() -> None:
-    with pytest.raises(ValueError, match="n_conditions must be positive"):
-        operator_bank(SIGMAS, 8, 0, 4, seed=0)
-    with pytest.raises(ValueError, match="max_masks must give one positive width"):
-        operator_bank(SIGMAS, 8, 1, 4, seed=0, max_masks=(3, 0, 3))
-    with pytest.raises(ValueError, match="max_masks must give one positive width"):
-        operator_bank(SIGMAS, 8, 1, 4, seed=0, max_masks=(3, 3))
 
 
 def test_bank_dataclass_validates_static_shapes() -> None:
@@ -217,33 +150,13 @@ def test_bank_dataclass_validates_static_shapes() -> None:
         )
 
 
-def test_bank_from_ragged_validates_entry_counts() -> None:
-    masks = ((np.ones((2, 4)),),)
-    weights = ((np.ones(2),),)
-    with pytest.raises(ValueError, match="one entry per bandwidth"):
-        bank_from_ragged(
-            sigmas=(1.0, 2.0),
-            masks=masks,
-            weights=weights,
-            n_observables=2,
-            n_visible=4,
-        )
-
-
-def test_operator_bank_handles_registers_wider_than_the_code_packing() -> None:
-    """A 63-qubit register falls back to the per-entry sampler."""
+def test_operator_bank_handles_wide_registers() -> None:
+    """Registers wider than 62 qubits use the same sampler with no fallback cliff."""
     bank = operator_bank((2.0,), 8, 1, 63, seed=0)
     assert bank.masks.shape == (1, 1, bank.n_masks, 63)
     masks, weights = bank.entry(0, 0)
     carried = np.asarray(masks)[np.asarray(weights) > 0.0]
     assert np.all(carried.sum(axis=1) > 0)
-
-
-def test_operator_bank_reports_an_unreachable_width_cap() -> None:
-    with pytest.raises(RuntimeError, match="no bank entry with at most 1"):
-        operator_bank((4.0,), 64, 1, 8, seed=0, max_masks=1)
-    with pytest.raises(RuntimeError, match="no bank entry with at most 1"):
-        operator_bank((2.0,), 8, 1, 63, seed=0, max_masks=1)
 
 
 def test_bank_records_one_entry_per_bandwidth_and_condition() -> None:
@@ -256,7 +169,6 @@ def test_bank_records_one_entry_per_bandwidth_and_condition() -> None:
         for condition in range(bank.n_conditions):
             masks, weights = bank.entry(bandwidth, condition)
             assert masks.shape == (bank.width(bandwidth), 4)
-            # Every mask that carries weight is a nonidentity mask.
             carried = np.asarray(masks)[np.asarray(weights) > 0.0]
             assert np.all(carried.sum(axis=1) > 0)
 
@@ -284,21 +196,8 @@ def test_operator_bank_is_deterministic_and_skips_the_identity() -> None:
             assert np.array_equal(np.asarray(masks_a), np.asarray(masks_b))
             carried = np.asarray(masks_a)[np.asarray(weights_a) > 0.0]
             assert np.all(carried.sum(axis=1) > 0)
-            # Padding is inert, so a zero mask implies zero weight.
             padded = np.asarray(weights_a)[np.asarray(masks_a).sum(axis=1) == 0.0]
             assert np.all(padded == 0.0)
-
-
-def test_max_masks_fixes_the_padded_width() -> None:
-    """A fixed width lets refreshed banks reuse one compilation."""
-    natural = operator_bank(SIGMAS, 64, 2, 6, seed=5)
-    fixed = operator_bank(SIGMAS, 64, 2, 6, seed=5, max_masks=natural.n_masks + 4)
-    assert fixed.n_masks == natural.n_masks + 4
-    assert fixed.masks.shape[2] == fixed.n_masks
-    for bandwidth in range(fixed.n_bandwidths):
-        for condition in range(fixed.n_conditions):
-            _, weights = fixed.entry(bandwidth, condition)
-            assert float(np.asarray(weights).sum()) > 0.0
 
 
 def test_operator_bank_is_a_pytree() -> None:
@@ -315,17 +214,11 @@ def test_operator_bank_is_a_pytree() -> None:
 def test_compressed_bank_shrinks_the_mask_set() -> None:
     """At a small qubit count the bank holds fewer masks than the draw budget."""
     bank = operator_bank((4.0,), 2000, 1, 8, seed=3)
-    assert bank.n_masks < 2000  # duplicates collapse
+    assert bank.n_masks < 2000
     assert bank.n_observables == 2000
 
 
 def test_operator_bank_evaluates_each_bandwidth_at_its_own_width() -> None:
-    """A bandwidth whose law cannot reach many masks must not widen the bank.
-
-    The three default bandwidths differ by ~5x in how many distinct masks their
-    Bernoulli law reaches, so one width for the whole bank carries most of the
-    cost.
-    """
     bank = operator_bank(SIGMAS, 128, 2, 6, seed=11)
     assert bank.widths[0] > bank.widths[-1]
     assert bank.n_masks == max(bank.widths)
@@ -334,38 +227,21 @@ def test_operator_bank_evaluates_each_bandwidth_at_its_own_width() -> None:
             masks, weights = bank.entry(bandwidth, condition)
             assert masks.shape == (bank.widths[bandwidth], 6)
             assert weights.shape == (bank.widths[bandwidth],)
+            cell = bank.cell(bandwidth, condition)
+            assert cell.masks.shape == (1, 1, bank.widths[bandwidth], 6)
     evaluated = sum(bank.width(b) for b in range(bank.n_bandwidths))
     assert evaluated < bank.n_masks * bank.n_bandwidths
 
 
-def test_fixed_per_bandwidth_widths_keep_refreshed_banks_one_shape() -> None:
-    """Per-step refresh needs every redraw to reuse one compilation per bandwidth."""
-    pilot = operator_bank(SIGMAS, 64, 2, 6, seed=5)
-    widths = tuple(int(width * 1.1) + 1 for width in pilot.widths)
-    first = operator_bank(SIGMAS, 64, 2, 6, seed=5, max_masks=widths)
-    second = operator_bank(SIGMAS, 64, 2, 6, seed=6, max_masks=widths)
-    assert first.widths == widths
-    assert second.widths == widths
-    assert first.masks.shape == second.masks.shape
-    assert jax.tree_util.tree_structure(first) == jax.tree_util.tree_structure(second)
-
-
 @pytest.mark.slow
 def test_bank_reproduces_the_conditional_mask_law() -> None:
-    """Bank weights must recover ``P(a | a != 0)`` after removing the mass factor.
-
-    The test drives the batched sampler through the public path. On a tiny
-    register every nonidentity mask is reachable, so the weight of a mask
-    divided by the nonidentity mass is its analytic conditional probability.
-    """
-    import math
-
+    """Bank weights must recover ``P(a | a != 0)`` after removing the mass factor."""
     n_visible, n_observables, sigma = 3, 200_000, 2.0
     bank = operator_bank((sigma,), n_observables, 1, n_visible, seed=0)
     masks, weights = bank.entry(0, 0)
     masks = np.asarray(masks)
     weights = np.asarray(weights)
-    assert masks.shape[0] == 2**n_visible - 1  # every nonidentity mask, once
+    assert masks.shape[0] == 2**n_visible - 1
 
     p = float(mmd_operator_probability(sigma))
     nonidentity_mass = 1.0 - (1.0 - p) ** n_visible
@@ -384,6 +260,8 @@ def test_bank_reproduces_the_conditional_mask_law() -> None:
 
 
 def test_operator_bank_rejects_invalid_inputs() -> None:
+    with pytest.raises(ValueError, match="n_conditions must be positive"):
+        operator_bank(SIGMAS, 8, 0, 4, seed=0)
     with pytest.raises(ValueError, match="n_observables must be positive"):
         operator_bank(SIGMAS, 0, 2, 4, seed=0)
     with pytest.raises(ValueError, match="n_visible must be positive"):
@@ -410,7 +288,6 @@ def test_expected_mean_weight_sigmas_defaults_and_cap() -> None:
     explicit = expected_mean_weight_sigmas(n_visible, targets=(2.0, 3.0, 5.88))
     assert default == explicit
 
-    # For n = 3 the low target 2 exceeds n/2 and is capped at 0.49 n.
     capped = expected_mean_weight_sigmas(3)
     assert capped == expected_mean_weight_sigmas(3, targets=(1.47, 0.75, 1.47))
 

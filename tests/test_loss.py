@@ -17,17 +17,14 @@ import pytest
 import iqp_cond as ciqp
 from iqp_cond.loss import (
     ConditionalMMDResult,
-    _mmd_entries,
-    _mmd_from_entries,
     hamming_rbf,
     mmd,
+    prepare_mmd,
     target_moments,
 )
 from iqp_cond.operators import (
-    bank_from_ragged,
     mmd_operator_probability,
     operator_bank,
-    sample_nonidentity_masks,
 )
 
 
@@ -78,27 +75,8 @@ def test_per_bandwidth_widths_do_not_change_the_loss() -> None:
     params = np.zeros(ansatz.n_parameters)
     key = jax.random.PRNGKey(4)
 
-    entries = tuple(
-        tuple(
-            sample_nonidentity_masks(
-                np.random.default_rng(100 * bandwidth + condition),
-                16,
-                5,
-                sigma,
-            )
-            for condition in range(2)
-        )
-        for bandwidth, sigma in enumerate(SIGMAS)
-    )
-    bank = bank_from_ragged(
-        sigmas=SIGMAS,
-        masks=tuple(tuple(masks for masks, _weights in row) for row in entries),
-        weights=tuple(tuple(weights for _masks, weights in row) for row in entries),
-        n_observables=16,
-        n_visible=5,
-    )
-    widths = tuple(max(masks.shape[0] for masks, _weights in row) for row in entries)
-    narrower = dataclasses.replace(bank, widths=widths)
+    narrower = operator_bank(SIGMAS, 16, 2, 5, seed=3)
+    bank = dataclasses.replace(narrower, widths=(narrower.n_masks,) * len(SIGMAS))
 
     wide = float(
         mmd(
@@ -711,19 +689,10 @@ def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
     sampled = mmd(
         params, ansatz.generators, encoders, targets, key, **options, **precision
     )
-    entries = _mmd_entries(
-        encoders,
-        targets,
-        key,
-        bank=None,
-        shared_samples=False,
-        **options,
+    prepared = prepare_mmd(
+        ansatz.generators, encoders, targets, key, **options, **precision
     )
-    planned = jax.jit(
-        lambda current, entries: _mmd_from_entries(
-            current, ansatz.generators, encoders, entries, **precision
-        )
-    )(params, entries)
+    planned = jax.jit(lambda current, obj: obj(current))(params, prepared)
 
     # The float32 estimator agrees to single precision between the eager
     # reference and the compiled evaluation, which may fuse differently.

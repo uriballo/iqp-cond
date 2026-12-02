@@ -325,24 +325,6 @@ def _initial_parameters(
     return jnp.asarray(candidate, dtype=jnp.float64).copy()
 
 
-def _cell_bank(
-    bank: OperatorBank,
-    bandwidth: int,
-    condition: jax.Array,
-) -> OperatorBank:
-    """Return the cached bank's (bandwidth, condition) cell at its exact width."""
-    width = bank.width(bandwidth)
-    return OperatorBank(
-        sigmas=(bank.sigmas[bandwidth],),
-        masks=bank.masks[bandwidth, condition, :width][None, None],
-        weights=bank.weights[bandwidth, condition, :width][None, None],
-        n_observables=bank.n_observables,
-        n_visible=bank.n_visible,
-        n_masks=width,
-        widths=(width,),
-    )
-
-
 def _make_training_steps(
     model: ConditionalModel,
     config: TrainingConfig,
@@ -411,7 +393,7 @@ def _make_training_steps(
         return jax.lax.switch(
             bandwidth,
             [
-                lambda index=index: loss(bank=_cell_bank(bank, index, condition))
+                lambda index=index: loss(bank=bank.cell(index, condition))
                 for index in range(bank.n_bandwidths)
             ],
         )
