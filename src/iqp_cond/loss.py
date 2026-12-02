@@ -300,33 +300,37 @@ def _mmd_entries(
 
 
 def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
-    """Sum ``f(params, block)`` over blocks of ``chunk`` rows of the pytree ``xs``.
+    """Sum ``f(params, block, valid)`` over blocks of ``chunk`` rows of the pytree ``xs``.
 
-    A scan runs the blocks one after another, and the checkpoint recomputes
-    each in the backward pass instead of keeping its intermediates, so memory
-    follows the block.  A final shorter block takes the remainder rows.
+    One scan runs every block, the last zero-padded, and ``valid`` marks each
+    block's real rows; ``f`` must give the padding no weight.  The checkpoint
+    recomputes each block in the backward pass instead of keeping its
+    intermediates, so memory follows one block.  Blocks peeled off the scan
+    would sit beside it at the top level, where XLA keeps several live at
+    once.
     """
     n_rows = jax.tree.leaves(xs)[0].shape[0]
     if chunk is None or chunk >= n_rows:
-        return f(params, xs)
+        return f(params, xs, jnp.ones(n_rows, dtype=bool))
+    n_chunks = -(-n_rows // chunk)
+    padding = n_chunks * chunk - n_rows
+    blocks = jax.tree.map(
+        lambda x: jnp.pad(x, ((0, padding),) + ((0, 0),) * (x.ndim - 1)).reshape(
+            n_chunks, chunk, *x.shape[1:]
+        ),
+        xs,
+    )
+    valid = (jnp.arange(n_chunks * chunk) < n_rows).reshape(n_chunks, chunk)
     f = jax.checkpoint(f)
-    n_chunks = n_rows // chunk
-    total = f(params, jax.tree.map(lambda x: x[:chunk], xs))
-    if n_chunks > 1:
-        whole = jax.tree.map(
-            lambda x: x[chunk : n_chunks * chunk].reshape(
-                n_chunks - 1, chunk, *x.shape[1:]
-            ),
-            xs,
-        )
 
-        def add(carry, block):
-            return jax.tree.map(jnp.add, carry, f(params, block)), None
+    def add(total, block):
+        return jax.tree.map(jnp.add, total, f(params, *block)), None
 
-        total, _ = jax.lax.scan(add, total, whole)
-    if n_chunks * chunk < n_rows:
-        rest = f(params, jax.tree.map(lambda x: x[n_chunks * chunk :], xs))
-        total = jax.tree.map(jnp.add, total, rest)
+    first = jax.tree.map(lambda x: x[0], (blocks, valid))
+    zeros = jax.tree.map(
+        lambda x: jnp.zeros(x.shape, x.dtype), jax.eval_shape(f, params, *first)
+    )
+    total, _ = jax.lax.scan(add, zeros, (blocks, valid))
     return total
 
 
@@ -359,10 +363,11 @@ def _mmd_from_entries(
     def condition_value(encoder: Encoder, entry: _Entries) -> jnp.ndarray:
         n_samples = entry.samples.shape[1]
 
-        def block_value(params, block):
+        def block_value(params, block, _valid):
+            # Padded observables carry zero weight.
             masks, weights, target_means, target_squares = block
 
-            def sample_sums(params, samples):
+            def sample_sums(params, samples, valid):
                 phases = _phase_differences(
                     params,
                     generators,
@@ -377,6 +382,7 @@ def _mmd_from_entries(
                     phases,
                     arithmetic,
                 )[0]
+                values = jnp.where(valid[:, None], values, 0.0)
                 return arithmetic.sum(values, axis=0), arithmetic.sum(
                     arithmetic.round(values**2, "statistics"), axis=0
                 )

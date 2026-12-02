@@ -601,6 +601,38 @@ def test_observable_chunk_matches_the_monolithic_objective(sample_chunk) -> None
     )
 
 
+def test_chunked_gradient_memory_follows_one_block() -> None:
+    """The compiled step holds a few (chunk, generators) blocks, not one per peeled block.
+
+    Peeling the first and remainder blocks off the scans left them beside the
+    scans at the top level, where XLA kept them all live: about 34 blocks here
+    against about 5 with every block inside one scan.
+    """
+    n_qubits, n_rows, chunk = 40, 700, 256
+    ansatz = ciqp.Ansatz.complete(n_qubits)
+    encoders = y_layer(np.zeros((1, n_qubits)))
+    targets = jnp.zeros((1, n_rows, n_qubits))
+
+    def loss(current, key):
+        return mmd(
+            current,
+            ansatz.generators,
+            encoders,
+            targets,
+            key,
+            sigmas=(2.0,),
+            n_observables=n_rows,
+            n_samples=n_rows,
+            sample_chunk=chunk,
+            observable_chunk=chunk,
+        ).loss
+
+    step = jax.jit(jax.value_and_grad(loss))
+    compiled = step.lower(jnp.zeros(ansatz.n_parameters), jax.random.PRNGKey(0)).compile()
+    block_bytes = chunk * ansatz.n_parameters * 8
+    assert compiled.memory_analysis().temp_size_in_bytes < 8 * block_bytes
+
+
 def test_sample_chunk_must_be_positive() -> None:
     rng = np.random.default_rng(62)
     ansatz = ciqp.Ansatz.complete(3)
