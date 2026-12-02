@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from ._layout import pad_visible_masks
 from ._precision import Precision, _Arithmetic, resolve_precision
@@ -90,10 +91,66 @@ def _validate_sources(
             raise ValueError("n_samples must match the drawn samples")
 
 
+# Generators of at most this weight build their parities by gathering their
+# support's columns, reading that many entries per (row, generator) where the
+# matrix product reads all n; above it the product is the cheaper pass.
+_GATHER_MAX_WEIGHT = 8
+
+
+def _generator_supports(generators: jnp.ndarray) -> jnp.ndarray | None:
+    """Return each generator's qubits, ``(n_generators, max weight)``, or ``None``.
+
+    Rows are padded with ``n_qubits``, an index past the last qubit.  ``None``
+    when the generators are traced (their supports are not known while
+    tracing) or heavier than ``_GATHER_MAX_WEIGHT``; :func:`_parities` then
+    multiplies by the generator matrix.
+    """
+    if isinstance(generators, jax.core.Tracer):
+        return None
+    rows, columns = np.nonzero(np.asarray(generators))
+    counts = np.bincount(rows, minlength=generators.shape[0])
+    width = int(counts.max(initial=0))
+    if width > _GATHER_MAX_WEIGHT:
+        return None
+    supports = np.full((generators.shape[0], width), generators.shape[1], np.int32)
+    supports[rows, np.arange(len(rows)) - (np.cumsum(counts) - counts)[rows]] = columns
+    return jnp.asarray(supports)
+
+
+def _parities(
+    rows: jnp.ndarray, generators: jnp.ndarray, supports: jnp.ndarray | None
+) -> jnp.ndarray:
+    """Return ``rows @ generators.T mod 2`` in ``rows``' dtype.
+
+    The binary rows and generators give exact integer sums either way, so the
+    gather over ``supports`` and the matrix product agree bit for bit.
+    """
+    if supports is None:
+        return jnp.mod(rows @ generators.astype(rows.dtype).T, 2.0)
+    padded = jnp.pad(rows, ((0, 0), (0, 1)))
+    return jnp.mod(jnp.sum(padded[:, supports], axis=-1), 2.0)
+
+
+def _flip_parities(
+    masks: jnp.ndarray,
+    generators: jnp.ndarray,
+    supports: jnp.ndarray | None,
+    arithmetic: _Arithmetic,
+) -> jnp.ndarray:
+    """Return which generators each mask flips, in the contraction's dtype.
+
+    They depend on the masks only, so the loss builds them once per block of
+    observables rather than once per block of samples.
+    """
+    masks = masks.astype(arithmetic.dtype("gemm_accumulate"))
+    return _parities(masks, generators, supports)
+
+
 def _phase_differences(
     params: jnp.ndarray,
     generators: jnp.ndarray,
-    masks: jnp.ndarray,
+    supports: jnp.ndarray | None,
+    flip_parities: jnp.ndarray,
     samples: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
@@ -105,20 +162,19 @@ def _phase_differences(
     """
     dtype = arithmetic.dtype("gemm_accumulate")
     samples = samples.astype(dtype)
-    generators = generators.astype(dtype)
-    masks = masks.astype(dtype)
     params = params.astype(dtype)
     # Flattening the leading (condition, sample) axes keeps both contractions
     # plain matrix products; under the loss's condition vmap, batched einsums
     # with the unit condition axis measured about a quarter slower on CPU.
     leading = samples.shape[:-1]
-    sample_parities = samples.reshape(-1, samples.shape[-1]) @ generators.T
-    sample_characters = 1.0 - 2.0 * jnp.mod(sample_parities, 2.0)
-    op_parities = jnp.mod(masks @ generators.T, 2.0)
-    weighted_flips = -2.0 * op_parities * params[None, :]
+    sample_parities = _parities(
+        samples.reshape(-1, samples.shape[-1]), generators, supports
+    )
+    sample_characters = 1.0 - 2.0 * sample_parities
+    weighted_flips = -2.0 * flip_parities * params[None, :]
     phases = arithmetic.gemm(sample_characters, weighted_flips)
     phases = arithmetic.round(phases, "phases")
-    return phases.reshape(*leading, masks.shape[0])
+    return phases.reshape(*leading, flip_parities.shape[0])
 
 
 def _trig(phases: jnp.ndarray, arithmetic: _Arithmetic, function) -> jnp.ndarray:
@@ -195,13 +251,20 @@ def _ratio_sample_values(
 def _character_samples(
     params: jnp.ndarray,
     generators: jnp.ndarray,
+    supports: jnp.ndarray | None,
     encoder: Encoder,
     masks: jnp.ndarray,
+    flip_parities: jnp.ndarray,
     samples: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return per-sample Pauli-Z character values ``Re[R exp(i Delta f)]``."""
-    phases = _phase_differences(params, generators, masks, samples, arithmetic)
+    """Return per-sample Pauli-Z character values ``Re[R exp(i Delta f)]``.
+
+    ``flip_parities`` are :func:`_flip_parities` of ``masks``.
+    """
+    phases = _phase_differences(
+        params, generators, supports, flip_parities, samples, arithmetic
+    )
     return _ratio_sample_values(encoder, samples, masks, phases, arithmetic)
 
 
@@ -214,10 +277,18 @@ def _estimate(
     precision: str | Precision,
     return_samples: bool,
     key: jax.Array | None,
+    supports: jnp.ndarray | None,
 ) -> ExpectationEstimate:
     arithmetic = _Arithmetic(precision, key)
     sample_values = _character_samples(
-        params, generators, encoders, masks, samples, arithmetic
+        params,
+        generators,
+        supports,
+        encoders,
+        masks,
+        _flip_parities(masks, generators, supports, arithmetic),
+        samples,
+        arithmetic,
     )
     if arithmetic.precision.statistics == "fp64":
         values = jnp.mean(sample_values, axis=1)
@@ -307,6 +378,8 @@ def estimate_pauli_z(
     """
     resolve_precision(precision)
     params = jnp.asarray(params, dtype=jnp.float64)
+    # Read before the conversion, which stages concrete generators under a trace.
+    given_generators = generators
     generators = jnp.asarray(generators, dtype=jnp.float64)
     masks = jnp.asarray(masks, dtype=jnp.float64)
     _validate_sources(key, samples, n_samples)
@@ -342,4 +415,5 @@ def estimate_pauli_z(
         precision,
         return_samples,
         key,
+        _generator_supports(given_generators),
     )

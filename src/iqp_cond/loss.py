@@ -31,11 +31,12 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from ._precision import Precision, _Arithmetic, resolve_precision
 from .encoders import Encoder
 from .encoders.base import check_condition_pytree, condition_rows
-from .estimator import _character_samples
+from .estimator import _character_samples, _flip_parities, _generator_supports
 from .operators import OperatorBank, sample_nonidentity_masks_jax
 
 __all__ = [
@@ -339,6 +340,7 @@ def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
 def _mmd_from_entries(
     params: jnp.ndarray,
     generators: jnp.ndarray,
+    supports: jnp.ndarray | None,
     encoders: Encoder,
     entries: tuple[_Entries, ...],
     *,
@@ -368,13 +370,16 @@ def _mmd_from_entries(
         def block_value(params, block, valid):
             masks, weights, target_means, target_squares = block
             weights = jnp.where(valid, weights, 0.0)
+            flip_parities = _flip_parities(masks, generators, supports, arithmetic)
 
             def sample_sums(params, samples, valid):
                 values = _character_samples(
                     params,
                     generators,
+                    supports,
                     encoder,
                     masks,
+                    flip_parities,
                     samples[None],
                     arithmetic,
                 )[0]
@@ -446,6 +451,7 @@ class PreparedMMD:
     """
 
     generators: jnp.ndarray
+    supports: jnp.ndarray | None
     encoders: Encoder
     entries: tuple[_Entries, ...]
     precision: str | Precision
@@ -469,6 +475,7 @@ class PreparedMMD:
         return _mmd_from_entries(
             params,
             self.generators,
+            self.supports,
             self.encoders,
             self.entries,
             precision=active_precision,
@@ -480,7 +487,7 @@ class PreparedMMD:
 
 jax.tree_util.register_dataclass(
     PreparedMMD,
-    data_fields=["generators", "encoders", "entries", "rounding_key"],
+    data_fields=["generators", "supports", "encoders", "entries", "rounding_key"],
     meta_fields=["precision", "sample_chunk", "observable_chunk"],
 )
 
@@ -507,6 +514,8 @@ def prepare_mmd(
     ``params`` and safe to wrap in ``jax.jit`` or ``jax.grad``.
     """
     _validate_chunks(precision, sample_chunk, observable_chunk)
+    # Read before the conversion, which stages concrete generators under a trace.
+    given_generators = generators
     generators = jnp.asarray(generators, dtype=jnp.float64)
     if isinstance(targets, TargetMoments):
         if bank is not None or sigmas is not None or n_observables is not None:
@@ -562,6 +571,7 @@ def prepare_mmd(
     )
     return PreparedMMD(
         generators=generators,
+        supports=_generator_supports(given_generators),
         encoders=encoders,
         entries=entries,
         precision=precision,
@@ -616,8 +626,7 @@ def mmd(
     ``(samples, observables)`` buffers, forward and backward.
     """
     params = jnp.asarray(params, dtype=jnp.float64)
-    generators = jnp.asarray(generators, dtype=jnp.float64)
-    if generators.ndim == 2 and params.shape != (generators.shape[0],):
+    if np.ndim(generators) == 2 and params.shape != (np.shape(generators)[0],):
         raise ValueError("params must have shape (n_generators,)")
     prepared = prepare_mmd(
         generators,

@@ -709,3 +709,37 @@ def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
         planned.per_bandwidth_condition,
         rtol=rtol,
     )
+
+
+@pytest.mark.parametrize("precision", ["fp64", ciqp.PRECISIONS["bf16"]])
+def test_gathered_parities_match_the_generator_product(precision) -> None:
+    """Concrete low-weight generators gather their supports; traced ones multiply
+    by the generator matrix.  Both give the same loss and gradient bit for bit,
+    with chunks, unequal weights and an empty generator row."""
+    rng = np.random.default_rng(65)
+    generators = ciqp.Ansatz.complete(5).generators
+    generators = np.concatenate([generators, np.zeros((1, 5))])
+    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 5)))
+    targets = rng.integers(0, 2, size=(2, 64, 5)).astype(np.float64)
+    params = rng.normal(0.0, 0.3, size=len(generators))
+    key = jax.random.PRNGKey(9)
+
+    def loss(current, gens):
+        return mmd(
+            current,
+            gens,
+            encoders,
+            targets,
+            key,
+            sigmas=SIGMAS,
+            n_observables=30,
+            n_samples=96,
+            precision=precision,
+            sample_chunk=40,
+            observable_chunk=8,
+        ).loss
+
+    gathered = jax.jit(jax.value_and_grad(lambda p: loss(p, generators)))(params)
+    multiplied = jax.jit(jax.value_and_grad(loss))(params, generators)
+    for a, b in zip(gathered, multiplied, strict=True):
+        assert np.array_equal(np.asarray(a), np.asarray(b))
