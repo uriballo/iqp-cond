@@ -300,7 +300,7 @@ def _mmd_entries(
 
 
 def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
-    """Sum ``f(params, block, valid)`` over blocks of ``chunk`` rows of the pytree ``xs``.
+    """Sum ``f(params, block, valid)`` over ``chunk``-row blocks of the pytree ``xs``.
 
     One scan runs every block, the last padded with copies of the final row
     (so per-tensor scales see only real values), and ``valid`` marks each
@@ -316,9 +316,9 @@ def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
     n_chunks = -(-n_rows // chunk)
     padding = n_chunks * chunk - n_rows
     blocks = jax.tree.map(
-        lambda x: jnp.pad(x, ((0, padding),) + ((0, 0),) * (x.ndim - 1), mode="edge").reshape(
-            n_chunks, chunk, *x.shape[1:]
-        ),
+        lambda x: jnp.pad(
+            x, ((0, padding),) + ((0, 0),) * (x.ndim - 1), mode="edge"
+        ).reshape(n_chunks, chunk, *x.shape[1:]),
         xs,
     )
     valid = (jnp.arange(n_chunks * chunk) < n_rows).reshape(n_chunks, chunk)
