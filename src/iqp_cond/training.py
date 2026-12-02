@@ -25,7 +25,7 @@ import optax
 
 from ._precision import Precision, resolve_precision
 from .encoders import Encoder
-from .encoders.base import _check_condition_pytree, _select_condition
+from .encoders.base import check_condition_pytree, select_condition
 from .guidelines import guideline
 from .initialization import parameters_from_data
 from .loss import TargetMoments, mmd, prepare_mmd
@@ -263,7 +263,7 @@ def _validate_training_inputs(
             if not isinstance(targets, TargetMoments):
                 raise ValueError("training and validation targets must both be moments")
             _validate_moment_targets(model, name, targets)
-        _check_condition_pytree(model.encoder)
+        check_condition_pytree(model.encoder)
         return
     if training_targets.ndim != 3:
         raise ValueError("training_targets must be rank three")
@@ -296,7 +296,7 @@ def _validate_training_inputs(
             f"model declares {model.visible} visible qubits but validation "
             f"targets have {validation_targets.shape[2]}",
         )
-    _check_condition_pytree(model.encoder)
+    check_condition_pytree(model.encoder)
 
 
 def _initial_parameters(
@@ -357,7 +357,7 @@ def _make_training_steps(
         bandwidth: jax.Array,
         batch: jax.Array | None,
     ) -> jnp.ndarray:
-        encoder = _select_condition(encoders, condition)
+        encoder = select_condition(encoders, condition)
         if isinstance(bank, TargetMoments):
             return _moment_cell_loss(
                 n_samples,

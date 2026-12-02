@@ -22,7 +22,7 @@ import jax
 import numpy as np
 
 from .encoders import Encoder
-from .encoders.base import _check_condition_pytree, _select_condition
+from .encoders.base import check_condition_pytree, select_condition
 
 __all__ = ["EncoderCheck", "check_encoder"]
 
@@ -602,7 +602,7 @@ def _restriction_report(
     the reference instead.
     """
     try:
-        _check_condition_pytree(encoder)
+        check_condition_pytree(encoder)
     except TypeError as error:
         return [f"{error}; training rejects it"]
     except Exception as error:
@@ -620,7 +620,7 @@ def _restriction_report(
 
     for condition in range(states.shape[0]):
         try:
-            selected = _select_condition(encoder, condition)
+            selected = select_condition(encoder, condition)
             selected_ratios = np.asarray(
                 selected.amplitude_ratios(probes[condition : condition + 1], masks),
             )
@@ -642,7 +642,7 @@ def _restriction_report(
 
     try:
         selected_samples = np.asarray(
-            _select_condition(encoder, 0).sample(
+            select_condition(encoder, 0).sample(
                 jax.random.PRNGKey(seed + 1),
                 n_samples,
             ),

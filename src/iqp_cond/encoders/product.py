@@ -15,7 +15,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .base import _safe_ratio, _select_condition
+from .base import _safe_ratio, select_condition
 
 __all__ = ["AngleEncoder", "layered_amplitudes"]
 
@@ -313,7 +313,7 @@ class AngleEncoder:
         samples: jnp.ndarray,
         masks: jnp.ndarray,
     ) -> tuple[jnp.ndarray, jnp.ndarray] | None:
-        """Return ``(log_magnitudes, arguments)`` when ratios are complex, else ``None``."""
+        """Return ``(log_magnitudes, arguments)`` when complex, else ``None``."""
         if not self._complex:
             return None
         return self._log_amplitude_ratios(samples, masks)
@@ -353,7 +353,7 @@ class AngleEncoder:
         """Return this encoder restricted to one condition."""
         if not 0 <= condition < self.n_conditions:
             raise IndexError(f"condition {condition} outside the batch")
-        return _select_condition(self, condition)
+        return select_condition(self, condition)
 
     def preparation(self, condition: int) -> Callable[[], None]:
         """Return a callable queuing this condition's rotation layers.

@@ -19,9 +19,13 @@ def test_probabilities_match_pennylane(n_visible):
     # Both sides are exact fp64 computations over 2^5 amplitudes; they differ
     # only by roundoff, of order 1e-15 per amplitude.
     np.testing.assert_allclose(
+        model.probabilities(data["params"]),
+        model.probabilities(data["params"], device="lightning.qubit"),
+        atol=1e-12,
+    )
+    np.testing.assert_array_equal(
         probabilities(model, data["params"]),
         model.probabilities(data["params"]),
-        atol=1e-12,
     )
 
 
@@ -41,7 +45,9 @@ def test_probabilities_match_pennylane_for_other_inputs(encoder):
     params = np.random.default_rng(12).normal(0.0, 0.6, ansatz.n_parameters)
     model = ciqp.ConditionalModel(ansatz, encoder)
     np.testing.assert_allclose(
-        probabilities(model, params), model.probabilities(params), atol=1e-12
+        model.probabilities(params),
+        model.probabilities(params, device="lightning.qubit"),
+        atol=1e-12,
     )
 
 
@@ -51,7 +57,7 @@ def test_single_precision_probabilities_match_to_float32_roundoff():
     # complex64 halves the memory of large registers; each probability is a
     # sum of squares of transformed amplitudes, accurate to about 1e-6.
     np.testing.assert_allclose(
-        probabilities(model, data["params"], dtype=np.complex64),
-        model.probabilities(data["params"]),
+        model.probabilities(data["params"], dtype=np.complex64),
+        model.probabilities(data["params"], device="lightning.qubit"),
         atol=1e-6,
     )

@@ -43,7 +43,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .base import _safe_ratio, _select_condition
+from .base import _safe_ratio, select_condition
 
 __all__ = [
     "CollectivePhaseEncoder",
@@ -178,7 +178,7 @@ class _ConditionBatch:
     def select(self, condition: int) -> _ConditionBatch:
         """Return this encoder restricted to one condition."""
         self._check_condition(condition)
-        return _select_condition(self, condition)
+        return select_condition(self, condition)
 
 
 @jax.tree_util.register_pytree_node_class

@@ -16,6 +16,8 @@ import numpy as np
 from .encoders.base import ExactEncoder
 from .model import ConditionalModel
 
+__all__ = ["probabilities", "walsh_hadamard"]
+
 
 def _phases(
     params: jnp.ndarray, generators: np.ndarray, n_qubits: int, dtype
@@ -35,7 +37,7 @@ def _phases(
     return phase
 
 
-def _walsh_hadamard(state: jnp.ndarray, n_qubits: int) -> jnp.ndarray:
+def walsh_hadamard(state: jnp.ndarray, n_qubits: int) -> jnp.ndarray:
     """Apply ``H^n`` to a little-endian state."""
     for qubit in range(n_qubits):
         pairs = state.reshape(-1, 2, 2**qubit)
@@ -58,12 +60,20 @@ def probabilities(
     encoder = model.encoder
     if not isinstance(encoder, ExactEncoder):
         raise TypeError("the encoder must provide post_hadamard_amplitudes")
+    params_array = np.asarray(params, dtype=np.float64)
+    if params_array.shape != (model.ansatz.n_parameters,):
+        raise ValueError(
+            f"params must have shape {(model.ansatz.n_parameters,)}, "
+            f"got {params_array.shape}",
+        )
+    if not np.isfinite(params_array).all():
+        raise ValueError("params must contain only finite values")
     n_qubits = model.n_qubits
     if n_qubits > 31:
         raise ValueError("exact probabilities index states with uint32, so n <= 31")
     real = jnp.finfo(dtype).dtype
     phase = _phases(
-        jnp.asarray(params, dtype=jnp.float64),
+        jnp.asarray(params_array, dtype=jnp.float64),
         np.asarray(model.generators, dtype=np.int64),
         n_qubits,
         real,
@@ -71,7 +81,7 @@ def probabilities(
     states = jnp.asarray(encoder.post_hadamard_amplitudes(), dtype) * jnp.exp(
         1j * phase
     ).astype(dtype)
-    output = jax.vmap(lambda state: _walsh_hadamard(state, n_qubits))(states)
+    output = jax.vmap(lambda state: walsh_hadamard(state, n_qubits))(states)
     probabilities = jnp.abs(output) ** 2
     hidden = 2 ** (n_qubits - model.visible)
     return np.asarray(probabilities.reshape(-1, hidden, 2**model.visible).sum(axis=1))

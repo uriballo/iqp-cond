@@ -29,7 +29,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .exact import _walsh_hadamard
+from .exact import walsh_hadamard
 from .operators import mmd_operator_probability, sample_nonidentity_masks_jax
 
 if TYPE_CHECKING:
@@ -88,7 +88,7 @@ def _exact_constant(rows: np.ndarray, sigma) -> float:
     n = rows.shape[1]
 
     def walsh(values):
-        return 2 ** (n / 2) * np.asarray(_walsh_hadamard(jnp.asarray(values), n))
+        return 2 ** (n / 2) * np.asarray(walsh_hadamard(jnp.asarray(values), n))
 
     def xor_convolution(f, g):
         return walsh(walsh(f) * walsh(g)) / 2**n

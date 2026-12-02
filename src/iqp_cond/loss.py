@@ -34,7 +34,7 @@ import jax.numpy as jnp
 
 from ._precision import Precision, _Arithmetic, resolve_precision
 from .encoders import Encoder
-from .encoders.base import _check_condition_pytree, _condition_rows
+from .encoders.base import check_condition_pytree, condition_rows
 from .estimator import _character_samples
 from .operators import OperatorBank, sample_nonidentity_masks_jax
 
@@ -200,7 +200,7 @@ def _mmd_entries(
     ``observable_chunk`` computes the target moments that many observables at
     a time, bounding the live ``(targets, observables)`` parities.
     """
-    rows = _condition_rows(encoders)
+    rows = condition_rows(encoders)
     if isinstance(targets, TargetMoments):
         n_conditions, n_visible = targets.bank.n_conditions, targets.bank.n_visible
     else:
@@ -360,7 +360,7 @@ def _mmd_from_entries(
     arithmetic = _Arithmetic(precision, rounding_key)
     params = jnp.asarray(params, dtype=jnp.float64)
     generators = jnp.asarray(generators, dtype=jnp.float64)
-    rows = _condition_rows(encoders)
+    rows = condition_rows(encoders)
 
     def condition_value(encoder: Encoder, entry: _Entries) -> jnp.ndarray:
         n_samples = entry.samples.shape[1]
@@ -465,9 +465,7 @@ class PreparedMMD:
             raise ValueError("params must have shape (n_generators,)")
         active_precision = self.precision if precision is None else precision
         _validate_chunks(active_precision, self.sample_chunk, self.observable_chunk)
-        active_key = (
-            self.rounding_key if rounding_key is _UNSET else rounding_key
-        )
+        active_key = self.rounding_key if rounding_key is _UNSET else rounding_key
         return _mmd_from_entries(
             params,
             self.generators,
@@ -539,7 +537,7 @@ def prepare_mmd(
         encoders,
         n_samples,
     )
-    _check_condition_pytree(encoders)
+    check_condition_pytree(encoders)
     if bank is not None:
         if bank.n_conditions != n_conditions:
             raise ValueError(

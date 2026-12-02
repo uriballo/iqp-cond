@@ -236,9 +236,9 @@ def test_stochastic_rounding_of_one_backward_knob_is_unbiased(data):
     )
 
     def gradient(recipe, key):
-        return jax.grad(
-            lambda p: prepared(p, precision=recipe, rounding_key=key).loss
-        )(jnp.asarray(data["params"]))
+        return jax.grad(lambda p: prepared(p, precision=recipe, rounding_key=key).loss)(
+            jnp.asarray(data["params"])
+        )
 
     exact = gradient("fp64", None)
     nearest = gradient(precision(phase_gradient="fp8_e4m3"), None)

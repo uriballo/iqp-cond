@@ -22,6 +22,7 @@ import numpy as np
 from ._layout import ancilla_support, pad_visible_masks
 from ._precision import Precision
 from .encoders import Encoder
+from .encoders.base import ExactEncoder
 from .estimator import ExpectationEstimate, estimate_pauli_z
 from .loss import ConditionalMMDResult, TargetMoments, mmd
 
@@ -238,10 +239,26 @@ class ConditionalModel:
         self,
         params: np.ndarray,
         *,
-        device: str | qml.devices.Device = "lightning.qubit",
+        device: str | qml.devices.Device | None = None,
         seed: int | None = None,
+        dtype: object = jnp.complex128,
     ) -> np.ndarray:
-        """Return every condition's exact visible probability distribution."""
+        """Return every condition's exact visible probability distribution.
+
+        When ``device`` and ``seed`` are unset and the encoder implements
+        :class:`~iqp_cond.encoders.ExactEncoder`, evaluates via the fast
+        Walsh-Hadamard transform (no PennyLane required); otherwise executes on
+        the named or provided PennyLane device.
+        """
+        if device is None and seed is None and isinstance(self.encoder, ExactEncoder):
+            from .exact import probabilities as exact_probabilities
+
+            return exact_probabilities(self, params, dtype=dtype)
         from .simulation import _probabilities
 
-        return _probabilities(self, params, device=device, seed=seed)
+        return _probabilities(
+            self,
+            params,
+            device="lightning.qubit" if device is None else device,
+            seed=seed,
+        )

@@ -15,7 +15,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-__all__ = ["Encoder", "ExactEncoder"]
+__all__ = [
+    "Encoder",
+    "ExactEncoder",
+    "check_condition_pytree",
+    "condition_rows",
+    "select_condition",
+]
 
 
 @runtime_checkable
@@ -86,7 +92,7 @@ def _safe_ratio(numerator: jnp.ndarray, denominator: jnp.ndarray) -> jnp.ndarray
     return jnp.where(denominator != 0.0, numerator / denominator, 0.0)
 
 
-def _check_condition_pytree(encoder: Encoder) -> None:
+def check_condition_pytree(encoder: Encoder) -> None:
     """Raise unless ``encoder`` restricts to one condition by its leaf rows."""
     name = type(encoder).__name__
     leaves = jax.tree_util.tree_leaves(encoder)
@@ -100,14 +106,14 @@ def _check_condition_pytree(encoder: Encoder) -> None:
             f"{name} must be a JAX pytree whose array leaves share a leading "
             "condition axis",
         )
-    if _select_condition(encoder, 0).n_conditions != 1:
+    if select_condition(encoder, 0).n_conditions != 1:
         raise TypeError(
             f"{name}.n_conditions must follow the leading axis of its array "
             "leaves, so that one row restricts it to one condition",
         )
 
 
-def _select_condition(encoder: Encoder, condition: int | jax.Array) -> Encoder:
+def select_condition(encoder: Encoder, condition: int | jax.Array) -> Encoder:
     """Return ``encoder`` restricted to ``condition``, which may be traced.
 
     Every leaf keeps a size-1 condition axis, so the result is an encoder over
@@ -116,12 +122,12 @@ def _select_condition(encoder: Encoder, condition: int | jax.Array) -> Encoder:
     return jax.tree_util.tree_map(lambda leaf: leaf[condition][None], encoder)
 
 
-def _condition_rows(encoder: Encoder) -> Encoder:
+def condition_rows(encoder: Encoder) -> Encoder:
     """Return ``encoder`` with a size-1 axis after the leading condition axis.
 
     Mapping over the leading axis then hands every condition the encoder
-    :func:`_select_condition` would return, so the conditions run as one
-    vectorized program.  Callers validate the encoder at their boundary with
-    :func:`_check_condition_pytree`.
+    :func:`select_condition` would return, so the conditions run as one
+    vectorized program.  Callers validate the encoder at their seam with
+    :func:`check_condition_pytree`.
     """
     return jax.tree_util.tree_map(lambda leaf: leaf[:, None], encoder)

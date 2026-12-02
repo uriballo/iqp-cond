@@ -219,7 +219,7 @@ class OperatorBank:
         return self.widths[bandwidth] if self.widths else int(self.n_masks)
 
     def entry(self, bandwidth: int, condition: int) -> tuple[jnp.ndarray, jnp.ndarray]:
-        """Return ``(masks, weights)`` for one bandwidth and condition, sliced to width."""
+        """Return ``(masks, weights)`` for one cell, sliced to bandwidth width."""
         width = self.width(bandwidth)
         return (
             self.masks[bandwidth, condition, :width],
@@ -227,7 +227,7 @@ class OperatorBank:
         )
 
     def cell(self, bandwidth: int, condition: int | jax.Array) -> OperatorBank:
-        """Return a single-(bandwidth, condition) bank at ``bandwidth``'s exact width."""
+        """Return one (bandwidth, condition) cell at ``bandwidth``'s exact width."""
         width = self.width(bandwidth)
         return OperatorBank(
             sigmas=(self.sigmas[bandwidth],),
@@ -278,7 +278,11 @@ def operator_bank(
     keys = keys.reshape((len(sigmas), n_conditions, *keys.shape[1:]))
     drawn: list[list[tuple[np.ndarray, np.ndarray]]] = []
     for bandwidth, sigma in enumerate(sigmas):
-        sigma_arg = jnp.asarray(sigma, dtype=jnp.float64) if np.ndim(sigma) == 1 else float(sigma)
+        sigma_arg = (
+            jnp.asarray(sigma, dtype=jnp.float64)
+            if np.ndim(sigma) == 1
+            else float(sigma)
+        )
         row: list[tuple[np.ndarray, np.ndarray]] = []
         for condition in range(n_conditions):
             raw_masks, raw_weights = sample_nonidentity_masks_jax(
@@ -291,7 +295,9 @@ def operator_bank(
                 np.asarray(raw_masks, dtype=np.uint8), axis=0, return_counts=True
             )
             unit_weight = float(raw_weights[0])
-            row.append((unique.astype(np.float64), counts.astype(np.float64) * unit_weight))
+            row.append(
+                (unique.astype(np.float64), counts.astype(np.float64) * unit_weight)
+            )
         drawn.append(row)
 
     widths = tuple(max(entry[0].shape[0] for entry in row) for row in drawn)
