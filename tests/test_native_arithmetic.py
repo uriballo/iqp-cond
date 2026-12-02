@@ -82,7 +82,7 @@ def value_and_gradient(data, recipe):
             data["targets"],
             jax.random.key(3),
             sigmas=(1.0, 2.0),
-            n_ops=16,
+            n_observables=16,
             n_samples=64,
             precision=recipe,
         ).loss

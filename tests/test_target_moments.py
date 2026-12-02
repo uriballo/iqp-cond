@@ -86,9 +86,9 @@ def test_training_on_teacher_moments_approaches_the_teacher(refresh):
             learning_rate=0.05,
             final_learning_rate=0.01,
             validation_interval=30,
-            n_ops=32,
-            mc_samples=64,
-            validation_mc_samples=64,
+            n_observables=32,
+            n_reference_samples=64,
+            validation_n_reference_samples=64,
             mask_refresh=refresh,
         ),
     )

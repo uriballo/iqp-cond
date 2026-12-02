@@ -1,4 +1,5 @@
-"""The guideline: shots from the data size, masks from the data and the kernel."""
+"""The guideline: reference samples from the data size, observables from the data
+and the kernel."""
 
 from __future__ import annotations
 
@@ -63,8 +64,8 @@ def test_uniform_variances_give_the_participation_ratio() -> None:
     assert estimate == pytest.approx(expected, rel=0.03)
 
 
-def test_constant_over_masks_is_the_relative_gram_error() -> None:
-    """``R`` sampled masks rebuild the centred kernel Gram matrix to ``C / R``."""
+def test_constant_over_observables_is_the_relative_gram_error() -> None:
+    """``R`` sampled observables rebuild the centred kernel Gram matrix to ``C / R``."""
     n, sigma, n_masks = 6, 1.1, 8
     rows = correlated_rows(np.random.default_rng(1), 40, n)
     centring = np.eye(len(rows)) - 1.0 / len(rows)
@@ -81,23 +82,23 @@ def test_constant_over_masks_is_the_relative_gram_error() -> None:
     parities = parities @ centring
     rebuilt = np.einsum("tri,trj->tij", parities, parities) / n_masks
     error = np.mean(np.sum((rebuilt - gram) ** 2, axis=(1, 2))) / np.sum(gram**2)
-    constant = ciqp.mask_constants(rows[None], (sigma,))[0, 0]
+    constant = ciqp.gram_constants(rows[None], (sigma,))[0, 0]
     assert error == pytest.approx(constant / n_masks, rel=0.05)
 
 
-def test_wide_registers_sample_the_masks() -> None:
-    """Above 20 qubits the masks are drawn; free bits on five qubits only."""
+def test_wide_registers_sample_the_observables() -> None:
+    """Above 20 qubits the observables are drawn; free bits on five qubits only."""
     rng = np.random.default_rng(2)
     rows = np.zeros((400, 21))
     rows[:, :5] = correlated_rows(rng, 400, 5)
     sigma = 2.0
-    constant = ciqp.mask_constants(rows[None], (sigma,), seed=4)[0, 0]
+    constant = ciqp.gram_constants(rows[None], (sigma,), seed=4)[0, 0]
     assert constant == pytest.approx(_exact_constant(rows, sigma), rel=0.1)
-    assert ciqp.mask_constants(rows[None], (sigma,), seed=4)[0, 0] == constant
+    assert ciqp.gram_constants(rows[None], (sigma,), seed=4)[0, 0] == constant
 
 
 def conditional_rows(n_rows: int, n_qubits: int) -> np.ndarray:
-    """A correlated and a uniform condition, whose mask constants differ."""
+    """A correlated and a uniform condition, whose Gram constants differ."""
     rng = np.random.default_rng(4)
     return np.stack(
         [
@@ -107,26 +108,30 @@ def conditional_rows(n_rows: int, n_qubits: int) -> np.ndarray:
     )
 
 
-def test_guideline_sets_shots_and_masks_per_cell() -> None:
+def test_guideline_sets_reference_samples_and_observables_per_cell() -> None:
     training = conditional_rows(64, 5)
     config = ciqp.TrainingConfig(sigmas=(1.0, 2.5))
-    constants = ciqp.mask_constants(training, config.sigmas)
+    constants = ciqp.gram_constants(training, config.sigmas)
     for condition in range(2):
         assert np.array_equal(
             constants[condition],
-            ciqp.mask_constants(training[condition][None], config.sigmas)[0],
+            ciqp.gram_constants(training[condition][None], config.sigmas)[0],
         )
 
-    shots, masks = ciqp.guideline(training, config)
-    assert np.array_equal(shots, np.full((2, 2), 64))
-    assert np.array_equal(masks, np.maximum(2, np.ceil(constants)))
-    assert len(np.unique(masks)) > 1
+    reference_samples, observables = ciqp.guideline(training, config)
+    assert np.array_equal(reference_samples, np.full((2, 2), 64))
+    assert np.array_equal(observables, np.maximum(2, np.ceil(constants)))
+    assert len(np.unique(observables)) > 1
 
-    shots, masks = ciqp.guideline(training, dataclasses.replace(config, n_ops=7))
-    assert np.array_equal(shots, np.full((2, 2), 64))
-    assert np.array_equal(masks, np.full((2, 2), 7))
-    shots, _ = ciqp.guideline(training, dataclasses.replace(config, mc_samples=5))
-    assert np.array_equal(shots, np.full((2, 2), 5))
+    reference_samples, observables = ciqp.guideline(
+        training, dataclasses.replace(config, n_observables=7)
+    )
+    assert np.array_equal(reference_samples, np.full((2, 2), 64))
+    assert np.array_equal(observables, np.full((2, 2), 7))
+    reference_samples, _ = ciqp.guideline(
+        training, dataclasses.replace(config, n_reference_samples=5)
+    )
+    assert np.array_equal(reference_samples, np.full((2, 2), 5))
 
 
 def test_guideline_warns_when_a_cell_sees_sampling_noise() -> None:
@@ -134,16 +139,18 @@ def test_guideline_warns_when_a_cell_sees_sampling_noise() -> None:
     rng = np.random.default_rng(0)
     uniform = rng.integers(0, 2, (1, 64, 8)).astype(np.float64)
     narrow = ciqp.TrainingConfig(sigmas=(0.6,))
-    assert ciqp.mask_constants(uniform, narrow.sigmas)[0, 0] >= 32
+    assert ciqp.gram_constants(uniform, narrow.sigmas)[0, 0] >= 32
     with pytest.warns(
         UserWarning, match=r"condition 0, bandwidth 0 \(sigma 0.6\): C = .* N = 64"
     ):
-        _, masks = ciqp.guideline(uniform, narrow)
-    assert masks[0, 0] == math.ceil(ciqp.mask_constants(uniform, narrow.sigmas)[0, 0])
+        _, observables = ciqp.guideline(uniform, narrow)
+    assert observables[0, 0] == math.ceil(
+        ciqp.gram_constants(uniform, narrow.sigmas)[0, 0]
+    )
 
     correlated = correlated_rows(rng, 64, 8)[None]
     wide = ciqp.TrainingConfig(sigmas=(2.0,))
-    assert ciqp.mask_constants(correlated, wide.sigmas)[0, 0] < 32
+    assert ciqp.gram_constants(correlated, wide.sigmas)[0, 0] < 32
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         ciqp.guideline(correlated, wide)
@@ -157,11 +164,12 @@ def angle_model(n_qubits: int) -> ciqp.ConditionalModel:
     )
 
 
-def test_each_update_uses_its_cells_shots_and_masks() -> None:
+def test_each_update_uses_its_cells_reference_samples_and_observables() -> None:
     """At a negligible learning rate every update's loss is its cell's MMD.
 
-    Each loss is rebuilt from the initial parameters with that cell's shots and
-    masks; a different mask count draws different masks and misses it.
+    Each loss is rebuilt from the initial parameters with that cell's reference
+    samples and observables; a different observable count draws different
+    observables and misses it.
     """
     n_qubits, seed = 5, 3
     training = conditional_rows(64, n_qubits)
@@ -179,7 +187,7 @@ def test_each_update_uses_its_cells_shots_and_masks() -> None:
         model, training, training, seed=seed, config=config, initial_params=params
     )
 
-    shots, masks = ciqp.guideline(training, config)
+    reference_samples, observables = ciqp.guideline(training, config)
     conditions = _condition_schedule(2, config.steps, seed)
     bandwidths = _bandwidth_schedule(2, config.steps, seed)
     batches = _batch_schedule(2, 64, config, seed)
@@ -193,8 +201,8 @@ def test_each_update_uses_its_cells_shots_and_masks() -> None:
             training[condition, batches[step, condition]][None],
             jax.random.fold_in(jax.random.PRNGKey(seed), step),
             sigmas=(config.sigmas[bandwidth],),
-            n_ops=int(masks[condition, bandwidth]),
-            n_samples=int(shots[condition, bandwidth]),
+            n_observables=int(observables[condition, bandwidth]),
+            n_samples=int(reference_samples[condition, bandwidth]),
             shared_samples=True,
         ).loss
         assert result.train_losses[step] == pytest.approx(float(expected), rel=1e-9)

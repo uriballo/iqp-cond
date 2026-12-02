@@ -1,22 +1,23 @@
-"""Shots and masks per training cell, from the data and the kernel.
+"""Reference samples and observables per training cell, from data and kernel.
 
 Each update draws one (condition, bandwidth) cell, and the guideline sets the
 two Monte Carlo sizes of that cell's update:
 
-shots
+reference samples
     ``S = N``, the number of training rows of the condition.  The model side
     of the loss is then resolved as finely as the data side.
-masks
-    ``R = ceil(C)``, at least 2, with
+observables
+    ``R = ceil(C)``, at least 2, with ``C`` the Gram constant,
     ``C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]``.  Here
-    ``a`` and ``b`` are independent draws from the kernel's mask law,
-    ``chi_a(x) = (-1)^(a.x)``, and the variances and covariances are over the
-    training rows.  ``C / R`` is the expected relative squared Frobenius error
-    of the data's centred kernel Gram matrix rebuilt from ``R`` masks, so
-    ``R = C`` rebuilds it to a relative error of one.
+    ``a`` and ``b`` are independent draws from the kernel's law over the masks
+    of the observables ``Z_a``, ``chi_a(x) = (-1)^(a.x)``, and the variances
+    and covariances are over the training rows.  ``C / R`` is the expected
+    relative squared Frobenius error of the data's centred kernel Gram matrix
+    rebuilt from ``R`` observables, so ``R = C`` rebuilds it to a relative
+    error of one.
 
 ``C`` is computed per cell, on the condition's rows and under the bandwidth's
-mask law, the law the trainer draws that cell's masks from.
+mask law, the law the trainer draws that cell's observables from.
 """
 
 from __future__ import annotations
@@ -34,13 +35,13 @@ from .operators import mmd_operator_probability, sample_nonidentity_masks_jax
 if TYPE_CHECKING:
     from .training import TrainingConfig
 
-__all__ = ["guideline", "mask_constants"]
+__all__ = ["gram_constants", "guideline"]
 
 _ENUMERATED_QUBITS = 20
 
 
 def _sampled_constant(rows: np.ndarray, masks: np.ndarray) -> float:
-    """``C`` from masks drawn from the law, one row each.
+    """``C`` from observable masks drawn from the law, one row each.
 
     The denominator averages the covariances of distinct draws only, which are
     the independent pairs; the diagonal would bias ``C`` downwards.
@@ -86,20 +87,20 @@ def _exact_constant(rows: np.ndarray, sigma) -> float:
     return float(variance / covariance - 1.0)
 
 
-def mask_constants(
+def gram_constants(
     training_targets: np.ndarray,
     sigmas: tuple,
     *,
     n_masks: int = 512,
     seed: int = 0,
 ) -> np.ndarray:
-    """Return ``C`` for every (condition, bandwidth) cell.
+    """Return the Gram constant ``C`` for every (condition, bandwidth) cell.
 
     ``training_targets`` are the raw rows :func:`iqp_cond.train` takes,
     ``(conditions, examples, visible qubits)``, and ``sigmas`` the bandwidths,
     scalars or per-qubit vectors as in :class:`iqp_cond.TrainingConfig`.  Up to
-    20 visible qubits every mask is enumerated with its weight.  Above, each
-    cell draws ``n_masks`` masks from the trainer's mask law, three times
+    20 visible qubits every observable is enumerated with its weight.  Above,
+    each cell draws ``n_masks`` observables from the trainer's mask law, three times
     independently from ``seed``, and takes the median.  The result has shape
     ``(conditions, bandwidths)``.
     """
@@ -130,27 +131,28 @@ def guideline(
     *,
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the shots and masks :func:`iqp_cond.train` uses per cell.
+    """Return the reference samples and observables :func:`iqp_cond.train` uses.
 
     Both arrays have shape ``(conditions, bandwidths)``, for the bandwidths
-    ``config`` resolves.  The shots are the condition's number of training
-    rows and the masks ``ceil(C)``, at least 2, with ``C`` from
-    :func:`mask_constants`.  An integer ``config.mc_samples`` or
-    ``config.n_ops`` replaces the guideline's value in every cell.
+    ``config`` resolves, as ``(n_reference_samples, n_observables)``.  The
+    reference samples are the condition's number of training rows and the
+    observables ``ceil(C)``, at least 2, with ``C`` from
+    :func:`gram_constants`.  An integer ``config.n_reference_samples`` or
+    ``config.n_observables`` replaces the guideline's value in every cell.
 
     A cell whose ``C`` reaches half its ``N`` warns.  For data that are pure
     sampling noise ``C + 1`` is about ``N``, so ``C >= N / 2`` is a heuristic
     for a bandwidth that mostly sees the noise of the finite sample; it only
-    triggers the warning and does not change the masks.
+    triggers the warning and does not change the observables.
     """
     targets = np.asarray(training_targets, dtype=np.float64)
     n_conditions, n_rows, n_visible = targets.shape
     sigmas = config.resolved_sigmas(n_visible)
     shape = (n_conditions, len(sigmas))
-    shots = np.full(shape, config.mc_samples or n_rows)
-    if config.n_ops is not None:
-        return shots, np.full(shape, config.n_ops)
-    constants = mask_constants(targets, sigmas, seed=seed)
+    n_reference_samples = np.full(shape, config.n_reference_samples or n_rows)
+    if config.n_observables is not None:
+        return n_reference_samples, np.full(shape, config.n_observables)
+    constants = gram_constants(targets, sigmas, seed=seed)
     for condition, bandwidth in zip(*np.nonzero(constants >= n_rows / 2), strict=True):
         warnings.warn(
             f"condition {condition}, bandwidth {bandwidth} "
@@ -161,4 +163,4 @@ def guideline(
             UserWarning,
             stacklevel=2,
         )
-    return shots, np.maximum(2, np.ceil(constants)).astype(np.int64)
+    return n_reference_samples, np.maximum(2, np.ceil(constants)).astype(np.int64)

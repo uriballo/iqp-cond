@@ -15,7 +15,7 @@ import iqp_cond as ciqp
 from iqp_cond import training as training_module
 from iqp_cond.initialization import parameters_from_data
 from iqp_cond.loss import mmd
-from iqp_cond.operators import OperatorBank, expected_bodyness_sigmas, operator_bank
+from iqp_cond.operators import OperatorBank, expected_mean_weight_sigmas, operator_bank
 from iqp_cond.training import CACHE, STEP
 
 
@@ -87,10 +87,10 @@ def config() -> ciqp.TrainingConfig:
         batch_size=16,
         validation_interval=5,
         sigmas=(1.0, 2.0),
-        n_ops=8,
-        mc_samples=32,
-        validation_n_ops=8,
-        validation_mc_samples=32,
+        n_observables=8,
+        n_reference_samples=32,
+        validation_n_observables=8,
+        validation_n_reference_samples=32,
     )
 
 
@@ -123,10 +123,10 @@ def test_ancilla_model_trains_against_visible_targets(
         batch_size=8,
         validation_interval=5,
         sigmas=(1.0,),
-        n_ops=4,
-        mc_samples=16,
-        validation_n_ops=4,
-        validation_mc_samples=16,
+        n_observables=4,
+        n_reference_samples=16,
+        validation_n_observables=4,
+        validation_n_reference_samples=16,
     )
     result = ciqp.train(model, training, validation, seed=10, config=config)
     assert np.all(np.isfinite(result.train_losses))
@@ -215,9 +215,9 @@ def test_step_refresh_uses_direct_sampling_without_banks(
     calls: list[tuple[tuple[float, ...], int]] = []
     original = training_module.operator_bank
 
-    def recording_bank(sigmas, n_ops, n_conditions, *args, **kwargs):
+    def recording_bank(sigmas, n_observables, n_conditions, *args, **kwargs):
         calls.append((tuple(sigmas), n_conditions))
-        return original(sigmas, n_ops, n_conditions, *args, **kwargs)
+        return original(sigmas, n_observables, n_conditions, *args, **kwargs)
 
     monkeypatch.setattr(training_module, "operator_bank", recording_bank)
     ciqp.train(model, training, validation, seed=14, config=config)
@@ -290,7 +290,7 @@ def test_cached_cells_average_to_the_condition_objective(
             sigmas=bank.sigmas,
             masks=bank.masks[:, condition : condition + 1],
             weights=bank.weights[:, condition : condition + 1],
-            n_ops=bank.n_ops,
+            n_observables=bank.n_observables,
             n_visible=bank.n_visible,
             n_masks=bank.n_masks,
             widths=bank.widths,
@@ -369,7 +369,9 @@ def test_compiled_cell_matches_the_selected_condition_objective(
 ) -> None:
     """A traced condition index evaluates the same cell as an eager selection."""
     training, _ = targets
-    config = ciqp.TrainingConfig(steps=4, batch_size=8, n_ops=8, mc_samples=32)
+    config = ciqp.TrainingConfig(
+        steps=4, batch_size=8, n_observables=8, n_reference_samples=32
+    )
     sigmas = jnp.asarray((0.8, 1.6))
     key = jax.random.PRNGKey(91)
     batch_indices = np.random.default_rng(92).integers(0, training.shape[1], (4, 2, 8))
@@ -381,7 +383,7 @@ def test_compiled_cell_matches_the_selected_condition_objective(
         optimizer,
         key,
         sigmas,
-        ((config.mc_samples, config.n_ops),),
+        ((config.n_reference_samples, config.n_observables),),
     )
     step, condition, bandwidth = 3, 1, 1
     _, _, _, losses, _, _ = training_steps(
@@ -406,8 +408,8 @@ def test_compiled_cell_matches_the_selected_condition_objective(
         training[condition, batch_indices[step, condition]][None],
         jax.random.fold_in(key, step),
         sigmas=(float(sigmas[bandwidth]),),
-        n_ops=config.n_ops,
-        n_samples=config.mc_samples,
+        n_observables=config.n_observables,
+        n_samples=config.n_reference_samples,
         shared_samples=True,
     ).loss
     assert jnp.allclose(losses[0], expected, atol=0.0, rtol=1e-12)
@@ -451,10 +453,10 @@ def test_sample_chunk_training_runs(
         batch_size=8,
         validation_interval=5,
         sigmas=(1.0,),
-        n_ops=8,
-        mc_samples=32,
-        validation_n_ops=8,
-        validation_mc_samples=32,
+        n_observables=8,
+        n_reference_samples=32,
+        validation_n_observables=8,
+        validation_n_reference_samples=32,
         sample_chunk=16,
     )
     result = ciqp.train(model, training, validation, seed=3, config=config)
@@ -474,10 +476,10 @@ def test_training_config_validates_its_fields() -> None:
         ciqp.TrainingConfig(sigmas=())
     with pytest.raises(ValueError, match="sigmas must be positive"):
         ciqp.TrainingConfig(sigmas=(1.0, -2.0))
-    with pytest.raises(ValueError, match="n_ops and validation_n_ops"):
-        ciqp.TrainingConfig(n_ops=0)
+    with pytest.raises(ValueError, match="n_observables and validation_n_observables"):
+        ciqp.TrainingConfig(n_observables=0)
     with pytest.raises(ValueError, match="at least two"):
-        ciqp.TrainingConfig(mc_samples=1)
+        ciqp.TrainingConfig(n_reference_samples=1)
     with pytest.raises(ValueError, match="sample_chunk must be positive"):
         ciqp.TrainingConfig(sample_chunk=0)
     with pytest.raises(ValueError, match="validation_interval must be positive"):
@@ -492,15 +494,15 @@ def test_training_config_defaults_follow_the_library_protocol() -> None:
     config = ciqp.TrainingConfig()
     assert config.steps == 2000
     assert config.batch_size == 256
-    assert config.n_ops is None
-    assert config.validation_n_ops == 512
-    assert config.mc_samples is None
-    assert config.validation_mc_samples == 1000
+    assert config.n_observables is None
+    assert config.validation_n_observables == 512
+    assert config.n_reference_samples is None
+    assert config.validation_n_reference_samples == 1000
     assert config.precision == "fp64"
     assert config.mask_refresh == STEP
     assert config.sigmas is None
     n_visible = 12
-    assert config.resolved_sigmas(n_visible) == expected_bodyness_sigmas(n_visible)
+    assert config.resolved_sigmas(n_visible) == expected_mean_weight_sigmas(n_visible)
     explicit = ciqp.TrainingConfig(sigmas=(1.0, 2.0, 4.0))
     assert explicit.resolved_sigmas(n_visible) == (1.0, 2.0, 4.0)
 
@@ -514,10 +516,10 @@ def test_default_sigmas_resolve_and_train(
         steps=5,
         batch_size=8,
         validation_interval=1,
-        n_ops=16,
-        mc_samples=32,
-        validation_n_ops=16,
-        validation_mc_samples=32,
+        n_observables=16,
+        n_reference_samples=32,
+        validation_n_observables=16,
+        validation_n_reference_samples=32,
     )
     assert config.sigmas is None
     result = ciqp.train(model, training, validation, seed=12, config=config)
@@ -634,10 +636,10 @@ def test_angle_encoder_trains_end_to_end(
         steps=5,
         batch_size=8,
         validation_interval=5,
-        n_ops=8,
-        mc_samples=16,
-        validation_n_ops=8,
-        validation_mc_samples=16,
+        n_observables=8,
+        n_reference_samples=16,
+        validation_n_observables=8,
+        validation_n_reference_samples=16,
     )
     result = ciqp.train(model, training, validation, seed=13, config=config)
     assert np.all(np.isfinite(result.train_losses))
@@ -668,10 +670,10 @@ def test_external_selection_metric_selects_checkpoint_and_keeps_mmd_history(
         steps=4,
         batch_size=8,
         validation_interval=2,
-        n_ops=8,
-        mc_samples=16,
-        validation_n_ops=8,
-        validation_mc_samples=16,
+        n_observables=8,
+        n_reference_samples=16,
+        validation_n_observables=8,
+        validation_n_reference_samples=16,
     )
     calls: list[float] = []
 
@@ -719,10 +721,10 @@ def test_complex_ancilla_model_trains(
         final_learning_rate=0.002,
         validation_interval=3,
         sigmas=(0.8, 1.3),
-        n_ops=8,
-        mc_samples=17,
-        validation_n_ops=8,
-        validation_mc_samples=19,
+        n_observables=8,
+        n_reference_samples=17,
+        validation_n_observables=8,
+        validation_n_reference_samples=19,
     )
     result = ciqp.train(model, training, validation, seed=31, config=config)
     assert np.all(np.isfinite(result.train_losses))
@@ -742,10 +744,10 @@ def test_mixed_precision_and_chunked_training_run(
         final_learning_rate=0.002,
         validation_interval=3,
         sigmas=(0.8, 1.3),
-        n_ops=8,
-        mc_samples=17,
-        validation_n_ops=8,
-        validation_mc_samples=19,
+        n_observables=8,
+        n_reference_samples=17,
+        validation_n_observables=8,
+        validation_n_reference_samples=19,
         precision="bf16",
         sample_chunk=8,
     )
@@ -767,10 +769,10 @@ def test_stochastic_training_is_reproducible_for_a_seed(
         batch_size=8,
         validation_interval=2,
         sigmas=(0.8, 1.3),
-        n_ops=8,
-        mc_samples=17,
-        validation_n_ops=8,
-        validation_mc_samples=19,
+        n_observables=8,
+        n_reference_samples=17,
+        validation_n_observables=8,
+        validation_n_reference_samples=19,
         precision="fp8_stochastic",
     )
     first = ciqp.train(model, training, validation, seed=31, config=config)
@@ -843,10 +845,10 @@ def test_training_reduces_the_exact_objective() -> None:
         final_learning_rate=0.005,
         validation_interval=200,
         sigmas=(sigma,),
-        n_ops=64,
-        mc_samples=128,
-        validation_n_ops=64,
-        validation_mc_samples=128,
+        n_observables=64,
+        n_reference_samples=128,
+        validation_n_observables=64,
+        validation_n_reference_samples=128,
     )
     result = ciqp.train(
         model,

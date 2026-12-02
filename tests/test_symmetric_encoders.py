@@ -300,10 +300,10 @@ def test_twisted_encoder_trains_through_the_public_api() -> None:
             batch_size=4,
             validation_interval=1,
             sigmas=(1.0,),
-            n_ops=2,
-            mc_samples=4,
-            validation_n_ops=2,
-            validation_mc_samples=4,
+            n_observables=2,
+            n_reference_samples=4,
+            validation_n_observables=2,
+            validation_n_reference_samples=4,
         ),
     )
     assert result.best_params.shape == (ansatz.n_parameters,)

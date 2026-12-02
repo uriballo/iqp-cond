@@ -57,7 +57,7 @@ def outputs() -> dict[str, np.ndarray]:
             data["targets"],
             jax.random.key(3),
             sigmas=(1.0, 2.0),
-            n_ops=16,
+            n_observables=16,
             n_samples=64,
         ).loss
 
@@ -78,10 +78,10 @@ def outputs() -> dict[str, np.ndarray]:
                 steps=20,
                 batch_size=8,
                 validation_interval=10,
-                n_ops=16,
-                mc_samples=32,
-                validation_n_ops=16,
-                validation_mc_samples=32,
+                n_observables=16,
+                n_reference_samples=32,
+                validation_n_observables=16,
+                validation_n_reference_samples=32,
                 mask_refresh=refresh,
             ),
         )

@@ -29,8 +29,8 @@ def test_package_root_is_the_compact_workflow_api() -> None:
         "TrainingConfig",
         "TwistedParityEncoder",
         "check_encoder",
+        "gram_constants",
         "guideline",
-        "mask_constants",
         "precision",
         "train",
     ]
@@ -200,7 +200,7 @@ def test_model_mmd_delegates_and_validates_the_target_width() -> None:
         targets,
         key,
         sigmas=(1.0,),
-        n_ops=8,
+        n_observables=8,
         n_samples=16,
         precision="bf16",
     )
@@ -209,7 +209,7 @@ def test_model_mmd_delegates_and_validates_the_target_width() -> None:
         targets,
         key,
         sigmas=(1.0,),
-        n_ops=8,
+        n_observables=8,
         n_samples=16,
         precision="bf16",
     )
@@ -221,6 +221,6 @@ def test_model_mmd_delegates_and_validates_the_target_width() -> None:
             np.zeros((2, 16, 3)),
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )

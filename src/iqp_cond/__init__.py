@@ -9,9 +9,10 @@ basis sampling and amplitude-ratio queries; that requirement is the
 
 The compact public API covers the full workflow: build a
 :class:`ConditionalModel` from an :class:`Ansatz` and an :class:`Encoder`,
-estimate moments, train with the shots and masks :func:`guideline` sets per
-cell from the data and the kernel, and sample through model methods.  Numerical building
-blocks remain available from their expert submodules.
+estimate moments, train with the reference samples and observables
+:func:`guideline` sets per cell from the data and the kernel, and sample through
+model methods.  Numerical building blocks remain available from their expert
+submodules.
 
 Importing this package turns on JAX float64
 (``jax.config.update("jax_enable_x64", True)``).  The estimator, the loss, and
@@ -35,7 +36,7 @@ from .encoders import (
     SpinSymmetricEncoder,
     TwistedParityEncoder,
 )
-from .guidelines import guideline, mask_constants
+from .guidelines import gram_constants, guideline
 from .model import Ansatz, ConditionalModel
 from .training import TrainingConfig, train
 
@@ -54,8 +55,8 @@ __all__ = [
     "TrainingConfig",
     "TwistedParityEncoder",
     "check_encoder",
+    "gram_constants",
     "guideline",
-    "mask_constants",
     "precision",
     "train",
 ]

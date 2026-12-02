@@ -5,14 +5,14 @@ expansion, so the squared MMD is a weighted sum over Fourier masks whose
 probability under each bandwidth is Bernoulli with
 ``p = (1 - exp(-1/(2 sigma^2))) / 2``.  The loss averages over conditions and
 bandwidths and uses the unbiased ``(B-1)`` normalization for both target and
-model moments.  The remaining inputs are sampled masks, sampled bitstrings,
+model moments.  The remaining inputs are sampled observables, sampled bitstrings,
 and amplitude ratios, all classically computable by the encoder.
 
-:func:`mmd` is the single objective; its masks come from exactly one of two
+:func:`mmd` is the single objective; its observables come from exactly one of two
 sources, which differ in cost and statistics, not in target:
 
 ``key``
-    Draw nonidentity masks afresh, one draw per condition and bandwidth.  This
+    Draw nonidentity observables afresh, one draw per condition and bandwidth.  This
     path has no host loop, but it does not compress duplicates either, so at
     equal draw budgets it evaluates more mask columns.
 ``bank``
@@ -186,7 +186,7 @@ def _mmd_entries(
     *,
     bank: OperatorBank | None,
     sigmas: tuple[float, ...] | None,
-    n_ops: int | None,
+    n_observables: int | None,
     n_samples: int,
     shared_samples: bool,
 ) -> tuple[_Entries, ...]:
@@ -203,7 +203,7 @@ def _mmd_entries(
         n_conditions, _, n_visible = targets.shape
     n_ancillas = encoders.n_qubits - n_visible
     if bank is None:
-        assert sigmas is not None and n_ops is not None
+        assert sigmas is not None and n_observables is not None
         n_bandwidths = len(sigmas)
         if shared_samples:
             keys = jax.random.split(key, n_bandwidths * n_conditions + n_conditions)
@@ -223,7 +223,7 @@ def _mmd_entries(
             jax.vmap(
                 lambda mask_key, sigma=sigma: sample_nonidentity_masks_jax(
                     mask_key,
-                    n_ops,
+                    n_observables,
                     n_visible,
                     sigma,
                 ),
@@ -390,7 +390,7 @@ def mmd(
     *,
     bank: OperatorBank | None = None,
     sigmas: tuple[float, ...] | None = None,
-    n_ops: int | None = None,
+    n_observables: int | None = None,
     n_samples: int,
     shared_samples: bool = False,
     precision: str | Precision = "fp64",
@@ -399,14 +399,14 @@ def mmd(
     """Estimate the condition-balanced multiscale squared MMD.
 
     ``key`` always supplies the reference-state randomness.  Pass ``sigmas``
-    and ``n_ops`` to draw fresh nonidentity masks from that key, or pass
+    and ``n_observables`` to draw fresh nonidentity observables from that key, or pass
     ``bank`` to evaluate a prebuilt compressed bank instead; the two mask
     sources are exclusive; each bandwidth is a scalar or a vector of one
     bandwidth per visible qubit.  ``encoders`` must be a JAX pytree whose array
     leaves share a leading condition axis; the conditions are vectorized.
 
     With ``shared_samples=True`` each condition draws one reference sample set
-    and evaluates every bandwidth's masks on it, whatever the mask source.
+    and evaluates every bandwidth's observables on it, whatever the mask source.
     This avoids resampling once per bandwidth.  The default resamples once per
     (bandwidth, condition) entry.
 
@@ -423,7 +423,7 @@ def mmd(
     params = jnp.asarray(params, dtype=jnp.float64)
     generators = jnp.asarray(generators, dtype=jnp.float64)
     if isinstance(targets, TargetMoments):
-        if bank is not None or sigmas is not None or n_ops is not None:
+        if bank is not None or sigmas is not None or n_observables is not None:
             raise ValueError("target moments carry their own bank")
         bank = targets.bank
         n_conditions, n_data_qubits = bank.n_conditions, bank.n_visible
@@ -442,12 +442,13 @@ def mmd(
     if bank is None:
         if not sigmas:
             raise ValueError(
-                "pass sigmas and n_ops for fresh masks, or a prebuilt bank",
+                "pass sigmas and n_observables for fresh observables, "
+                "or a prebuilt bank",
             )
-        if n_ops is None or n_ops < 1:
-            raise ValueError("n_ops must be positive")
-    elif sigmas is not None or n_ops is not None:
-        raise ValueError("sigmas and n_ops belong to the key mask source only")
+        if n_observables is None or n_observables < 1:
+            raise ValueError("n_observables must be positive")
+    elif sigmas is not None or n_observables is not None:
+        raise ValueError("sigmas and n_observables belong to the key mask source only")
     _validate_loss_inputs(
         params,
         generators,
@@ -474,7 +475,7 @@ def mmd(
         key,
         bank=bank,
         sigmas=sigmas,
-        n_ops=n_ops,
+        n_observables=n_observables,
         n_samples=n_samples,
         shared_samples=shared_samples,
     )

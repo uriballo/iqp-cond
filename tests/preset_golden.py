@@ -33,7 +33,7 @@ def outputs() -> dict[str, np.ndarray]:
             data["targets"],
             jax.random.key(3),
             sigmas=(1.0, 2.0),
-            n_ops=16,
+            n_observables=16,
             n_samples=n_samples,
             precision=recipe,
             sample_chunk=sample_chunk,

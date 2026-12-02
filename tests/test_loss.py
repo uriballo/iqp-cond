@@ -94,7 +94,7 @@ def test_per_bandwidth_widths_do_not_change_the_loss() -> None:
         sigmas=SIGMAS,
         masks=tuple(tuple(masks for masks, _weights in row) for row in entries),
         weights=tuple(tuple(weights for _masks, weights in row) for row in entries),
-        n_ops=16,
+        n_observables=16,
         n_visible=5,
     )
     widths = tuple(max(masks.shape[0] for masks, _weights in row) for row in entries)
@@ -141,7 +141,7 @@ def test_key_masks_are_jittable_and_key_driven() -> None:
             targets,
             key,
             sigmas=(1.0, 2.0),
-            n_ops=16,
+            n_observables=16,
             n_samples=64,
         ).loss
 
@@ -167,7 +167,7 @@ def test_mmd_rejects_a_mismatched_encoder() -> None:
             targets,
             jax.random.PRNGKey(0),
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )
 
@@ -190,7 +190,7 @@ def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
             targets[:, :, :3],
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )
     with pytest.raises(ValueError, match="params must have shape"):
@@ -201,7 +201,7 @@ def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
             targets,
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )
     with pytest.raises(ValueError, match="generators must have shape"):
@@ -212,7 +212,7 @@ def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
             targets,
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )
 
@@ -224,7 +224,7 @@ def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
             jnp.asarray(targets[:, :, :3]),
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         ).loss
 
@@ -239,7 +239,7 @@ def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
             wide_targets,
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )
     with pytest.raises(ValueError, match="targets must have shape"):
@@ -250,7 +250,7 @@ def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
             targets.reshape(-1, 4),
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )
     with pytest.raises(ValueError, match="n_samples must be at least two"):
@@ -261,7 +261,7 @@ def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
             targets,
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=1,
         )
 
@@ -296,7 +296,7 @@ def test_mmd_rejects_mixed_or_missing_mask_sources() -> None:
             sigmas=(1.0,),
             n_samples=16,
         )
-    with pytest.raises(ValueError, match="n_ops must be positive"):
+    with pytest.raises(ValueError, match="n_observables must be positive"):
         mmd(
             params,
             ansatz.generators,
@@ -304,7 +304,7 @@ def test_mmd_rejects_mixed_or_missing_mask_sources() -> None:
             targets,
             jax.random.PRNGKey(0),
             sigmas=(1.0,),
-            n_ops=0,
+            n_observables=0,
             n_samples=16,
         )
 
@@ -329,7 +329,7 @@ def test_mmd_result_survives_jit() -> None:
             target_batch,
             key,
             sigmas=(1.0,),
-            n_ops=8,
+            n_observables=8,
             n_samples=16,
         )
 
@@ -476,7 +476,7 @@ def test_shared_samples_reuses_one_draw_per_condition_with_fresh_masks(
                 targets,
                 jax.random.PRNGKey(0),
                 sigmas=(1.0, 2.0, 4.0),
-                n_ops=8,
+                n_observables=8,
                 n_samples=16,
                 shared_samples=shared,
             ).loss,
@@ -631,7 +631,7 @@ def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
     targets = rng.integers(0, 2, size=(n_conditions, 32, n_visible)).astype(float)
     params = jnp.asarray(rng.normal(0.0, 0.3, size=ansatz.n_parameters))
     key = jax.random.PRNGKey(17)
-    options = {"sigmas": SIGMAS, "n_ops": 32, "n_samples": 128}
+    options = {"sigmas": SIGMAS, "n_observables": 32, "n_samples": 128}
 
     sampled = mmd(
         params, ansatz.generators, encoders, targets, key, **options, **precision

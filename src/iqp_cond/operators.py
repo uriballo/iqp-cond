@@ -32,7 +32,7 @@ from jax.scipy.special import gammaln
 __all__ = [
     "OperatorBank",
     "bank_from_ragged",
-    "expected_bodyness_sigmas",
+    "expected_mean_weight_sigmas",
     "mmd_operator_probability",
     "operator_bank",
     "sample_nonidentity_masks",
@@ -40,17 +40,17 @@ __all__ = [
 ]
 
 
-def expected_bodyness_sigmas(
+def expected_mean_weight_sigmas(
     n_visible: int,
     targets: Sequence[float] | None = None,
 ) -> tuple[float, ...]:
-    """Return bandwidths whose mask law targets the given mean bodyness.
+    """Return bandwidths whose mask law targets the given mean weight.
 
     The mean mask weight under bandwidth ``sigma`` is ``E[K] = n p_sigma`` with
-    ``p_sigma = (1 - exp(-1/(2 sigma**2))) / 2``, so a bodyness target ``K``
+    ``p_sigma = (1 - exp(-1/(2 sigma**2))) / 2``, so a mean-weight target ``K``
     inverts to ``sigma = [-2 log(1 - 2K/n)]**-1/2``.  The library default
     targets ``(2, n/4, 0.49 n)``, a low-order band, a mid band at a quarter of
-    the register, and a band just inside the high-bodyness limit.
+    the register, and a band just inside the high-mean-weight limit.
 
     No bandwidth reaches ``K = n/2``, because ``p_sigma < 1/2`` strictly;
     equality holds only in the degenerate ``sigma -> 0`` limit.  Every target
@@ -64,7 +64,7 @@ def expected_bodyness_sigmas(
     cap = 0.49 * n_visible
     values = [min(float(target), cap) for target in targets]
     if not values or any(target <= 0.0 for target in values):
-        raise ValueError("bodyness targets must be positive")
+        raise ValueError("mean-weight targets must be positive")
     return tuple(
         float((-2.0 * math.log(1.0 - 2.0 * target / n_visible)) ** -0.5)
         for target in values
@@ -116,11 +116,11 @@ def _mask_probability(sigma: float) -> float:
 
 def sample_nonidentity_masks_jax(
     key: jax.Array,
-    n_ops: int,
+    n_observables: int,
     n_visible: int,
     sigma: float | jax.Array,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Draw ``n_ops`` nonidentity masks from the Hamming-RBF mask law, in JAX.
+    """Draw ``n_observables`` nonidentity masks from the Hamming-RBF mask law, in JAX.
 
     The draw is exact and loop-free.  The sampler draws the Hamming weight from
     ``Binomial(n, p)`` conditioned on ``k >= 1`` by inverse CDF, and it builds a
@@ -128,15 +128,15 @@ def sample_nonidentity_masks_jax(
     Shapes are static, so the sampler is safe inside a jitted training step and
     the trainer can redraw masks with the step key.
 
-    Returns ``(masks, weights)`` with ``masks`` of shape ``(n_ops, n_visible)``
+    Returns ``(masks, weights)`` with ``masks`` of shape ``(n_observables, n_visible)``
     and constant weights summing to the nonidentity mass ``1 - (1 - p)**n``,
     the same law and rescaling as :func:`sample_nonidentity_masks`.  A
     length-``n_visible`` ``sigma`` draws bit ``i`` with probability ``p_i``:
     the first set bit by inverse CDF, the later bits independently, with
     weights summing to ``1 - prod (1 - p_i)``.
     """
-    if n_ops < 1 or n_visible < 1:
-        raise ValueError("n_ops and n_visible must be positive")
+    if n_observables < 1 or n_visible < 1:
+        raise ValueError("n_observables and n_visible must be positive")
     # A traced sigma, as in the trainer's shared step, is validated upstream.
     if not isinstance(sigma, jax.core.Tracer) and not _valid_bandwidth(
         sigma, n_visible
@@ -151,14 +151,21 @@ def sample_nonidentity_masks_jax(
         mass = jnp.sum(first_pmf)
         cdf = jnp.cumsum(first_pmf) / mass
         first = jnp.minimum(
-            jnp.searchsorted(cdf, jax.random.uniform(key, (n_ops,)), side="right"),
+            jnp.searchsorted(
+                cdf, jax.random.uniform(key, (n_observables,)), side="right"
+            ),
             n_visible - 1,
         )
-        bits = jax.random.uniform(jax.random.fold_in(key, 1), (n_ops, n_visible)) < p
+        bits = (
+            jax.random.uniform(jax.random.fold_in(key, 1), (n_observables, n_visible))
+            < p
+        )
         position = jnp.arange(n_visible)
         bits = jnp.where(position < first[:, None], False, bits)
         masks = jnp.where(position == first[:, None], True, bits).astype(jnp.float64)
-        return masks, jnp.full((n_ops,), mass / n_ops, dtype=jnp.float64)
+        return masks, jnp.full(
+            (n_observables,), mass / n_observables, dtype=jnp.float64
+        )
     k = jnp.arange(n_visible + 1, dtype=jnp.float64)
     log_choose = (
         gammaln(n_visible + 1.0) - gammaln(k + 1.0) - gammaln(n_visible - k + 1.0)
@@ -166,23 +173,25 @@ def sample_nonidentity_masks_jax(
     log_pmf = log_choose + k * jnp.log(p) + (n_visible - k) * jnp.log1p(-p)
     cdf = jnp.cumsum(jnp.exp(log_pmf))
     nonidentity_mass = 1.0 - cdf[0]
-    uniforms = jax.random.uniform(key, (n_ops,))
+    uniforms = jax.random.uniform(key, (n_observables,))
     weights = jnp.searchsorted(cdf, cdf[0] + uniforms * nonidentity_mass, side="right")
-    bits = jax.random.uniform(jax.random.fold_in(key, 1), (n_ops, n_visible))
+    bits = jax.random.uniform(jax.random.fold_in(key, 1), (n_observables, n_visible))
     ordered = jnp.sort(bits, axis=1)
-    rows = jnp.arange(n_ops)
+    rows = jnp.arange(n_observables)
     threshold = ordered[rows, jnp.clip(weights - 1, 0, n_visible - 1)]
     masks = (bits <= threshold[:, None]).astype(jnp.float64)
-    return masks, jnp.full((n_ops,), nonidentity_mass / n_ops, dtype=jnp.float64)
+    return masks, jnp.full(
+        (n_observables,), nonidentity_mass / n_observables, dtype=jnp.float64
+    )
 
 
 def sample_nonidentity_masks(
     rng: np.random.Generator,
-    n_ops: int,
+    n_observables: int,
     n_qubits: int,
     sigma: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Draw ``n_ops`` nonidentity masks and return them compressed with weights.
+    """Draw ``n_observables`` nonidentity masks and return them compressed with weights.
 
     The identity mask has exactly zero population-MMD contribution, so drawing
     from ``q(mask | mask != 0)`` only rescales by the analytic factor
@@ -194,8 +203,8 @@ def sample_nonidentity_masks(
     This function runs outside any JIT, because rejection sampling needs a
     concrete NumPy generator.
     """
-    if n_ops < 1 or n_qubits < 1 or not _valid_bandwidth(sigma, n_qubits):
-        raise ValueError("n_ops, n_qubits, and sigma must be positive")
+    if n_observables < 1 or n_qubits < 1 or not _valid_bandwidth(sigma, n_qubits):
+        raise ValueError("n_observables, n_qubits, and sigma must be positive")
     if np.ndim(sigma) == 1:
         p = np.asarray(mmd_operator_probability(jnp.asarray(sigma)))
         q_nonidentity = 1.0 - float(np.prod(1.0 - p))
@@ -203,7 +212,7 @@ def sample_nonidentity_masks(
         p = float(mmd_operator_probability(sigma))
         q_nonidentity = 1.0 - (1.0 - p) ** n_qubits
     chunks: list[np.ndarray] = []
-    remaining = n_ops
+    remaining = n_observables
     while remaining:
         proposal = rng.binomial(1, p, size=(max(remaining * 2, 64), n_qubits))
         accepted = proposal[np.any(proposal, axis=1)]
@@ -213,7 +222,7 @@ def sample_nonidentity_masks(
             remaining -= take
     raw = np.concatenate(chunks, axis=0)
     unique, counts = np.unique(raw, axis=0, return_counts=True)
-    weights = q_nonidentity * counts.astype(np.float64) / n_ops
+    weights = q_nonidentity * counts.astype(np.float64) / n_observables
     return unique, weights
 
 
@@ -237,7 +246,7 @@ def _conditional_weight_cdf(n_qubits: int, sigma: float) -> np.ndarray:
 
 def _sample_nonidentity_codes(
     rng: np.random.Generator,
-    n_ops: int,
+    n_observables: int,
     n_qubits: int,
     sigma: float,
     n_conditions: int,
@@ -259,11 +268,14 @@ def _sample_nonidentity_codes(
     # work; a tie is a 2**-32 event, so the subset law is unchanged.  Draws and
     # sorts run for every condition at once; this measured ~1.7x faster than
     # float64 uniforms drawn per condition.
-    weights = np.searchsorted(cdf, rng.random((n_conditions, n_ops)), side="right") + 1
+    weights = (
+        np.searchsorted(cdf, rng.random((n_conditions, n_observables)), side="right")
+        + 1
+    )
     ranks = rng.integers(
         0,
         2**32,
-        size=(n_conditions, n_ops, n_qubits),
+        size=(n_conditions, n_observables, n_qubits),
         dtype=np.uint32,
     )
     ordered = np.sort(ranks, axis=2)
@@ -278,7 +290,7 @@ def _sample_nonidentity_codes(
 
 def _sample_nonidentity_codes_vector(
     rng: np.random.Generator,
-    n_ops: int,
+    n_observables: int,
     p: np.ndarray,
     n_conditions: int,
 ) -> np.ndarray:
@@ -287,10 +299,10 @@ def _sample_nonidentity_codes_vector(
     n_qubits = p.size
     cdf, _ = _first_bit_cdf(p)
     first = np.minimum(
-        np.searchsorted(cdf, rng.random((n_conditions, n_ops)), side="right"),
+        np.searchsorted(cdf, rng.random((n_conditions, n_observables)), side="right"),
         n_qubits - 1,
     )
-    bits = rng.random((n_conditions, n_ops, n_qubits)) < p
+    bits = rng.random((n_conditions, n_observables, n_qubits)) < p
     position = np.arange(n_qubits)
     bits = np.where(position < first[..., None], False, bits)
     bits = np.where(position == first[..., None], True, bits)
@@ -302,8 +314,8 @@ def _compress_codes(
     n_qubits: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Group-wise unique codes with counts: ``(groups, codes, counts)``."""
-    n_conditions, n_ops = codes.shape
-    groups = np.repeat(np.arange(n_conditions, dtype=np.int64), n_ops)
+    n_conditions, n_observables = codes.shape
+    groups = np.repeat(np.arange(n_conditions, dtype=np.int64), n_observables)
     keys = (groups << np.int64(n_qubits)) | codes.ravel()
     unique, counts = np.unique(keys, return_counts=True)
     return (
@@ -326,9 +338,10 @@ class OperatorBank:
 
     ``masks`` has shape ``(n_bandwidths, n_conditions, n_masks, n_visible)`` and
     ``weights`` the matching ``(n_bandwidths, n_conditions, n_masks)``; each
-    weight is ``q_nonidentity * count / n_ops``, so one entry's weights sum to the
-    nonidentity mass.  Rows past an entry's distinct-mask count are padding, a
-    zero mask with a zero weight that contributes nothing to the weighted sum.
+    weight is ``q_nonidentity * count / n_observables``, so one entry's weights
+    sum to the nonidentity mass.  Rows past an entry's distinct-mask count are
+    padding, a zero mask with a zero weight that contributes nothing to the
+    weighted sum.
 
     The class pads every entry so the bank shape is static.  The trainer passes
     a refreshed bank into the compiled step as an argument rather than closing
@@ -346,7 +359,7 @@ class OperatorBank:
     sigmas: tuple[float | tuple[float, ...], ...]
     masks: jnp.ndarray
     weights: jnp.ndarray
-    n_ops: int
+    n_observables: int
     n_visible: int
     n_masks: int
     widths: tuple[int, ...] = ()
@@ -406,7 +419,7 @@ class OperatorBank:
 jax.tree_util.register_dataclass(
     OperatorBank,
     data_fields=["masks", "weights"],
-    meta_fields=["sigmas", "n_ops", "n_visible", "n_masks", "widths"],
+    meta_fields=["sigmas", "n_observables", "n_visible", "n_masks", "widths"],
 )
 
 
@@ -432,7 +445,7 @@ def _pad_bank_entry(
 def _assemble_bank(
     sigmas: tuple[float, ...],
     drawn: list[list[tuple[np.ndarray, np.ndarray]]],
-    n_ops: int,
+    n_observables: int,
     n_visible: int,
     n_masks: int,
     widths: tuple[int, ...],
@@ -454,7 +467,7 @@ def _assemble_bank(
         sigmas=tuple(_bandwidth(sigma) for sigma in sigmas),
         masks=jnp.asarray(masks),
         weights=jnp.asarray(weights),
-        n_ops=n_ops,
+        n_observables=n_observables,
         n_visible=n_visible,
         n_masks=n_masks,
         widths=tuple(int(width) for width in widths),
@@ -465,7 +478,7 @@ def bank_from_ragged(
     sigmas: tuple[float, ...],
     masks: tuple[tuple[np.ndarray, ...], ...],
     weights: tuple[tuple[np.ndarray, ...], ...],
-    n_ops: int,
+    n_observables: int,
     n_visible: int,
 ) -> OperatorBank:
     """Build a bank from per-(bandwidth, condition) mask and weight arrays.
@@ -484,7 +497,7 @@ def bank_from_ragged(
     return _assemble_bank(
         sigmas,
         drawn,
-        n_ops,
+        n_observables,
         n_visible,
         n_masks,
         (n_masks,) * len(sigmas),
@@ -494,7 +507,7 @@ def bank_from_ragged(
 def _draw_batched(
     root: np.random.Generator,
     sigmas: tuple[float, ...],
-    n_ops: int,
+    n_observables: int,
     n_conditions: int,
     n_visible: int,
     caps: tuple[int | None, ...],
@@ -508,14 +521,14 @@ def _draw_batched(
             p_vector = np.asarray(mmd_operator_probability(jnp.asarray(sigma)))
             _, nonidentity_mass = _first_bit_cdf(p_vector)
             codes = _sample_nonidentity_codes_vector(
-                root, n_ops, p_vector, n_conditions
+                root, n_observables, p_vector, n_conditions
             )
         else:
             p = _mask_probability(sigma)
             nonidentity_mass = 1.0 - (1.0 - p) ** n_visible
             codes = _sample_nonidentity_codes(
                 root,
-                n_ops,
+                n_observables,
                 n_visible,
                 float(sigma),
                 n_conditions,
@@ -536,7 +549,7 @@ def _draw_batched(
                 for _ in range(max_attempts):
                     masks, weights = sample_nonidentity_masks(
                         root,
-                        n_ops,
+                        n_observables,
                         n_visible,
                         _bandwidth(sigma),
                     )
@@ -553,7 +566,9 @@ def _draw_batched(
             row.append(
                 (
                     _decode_codes(condition_codes, n_visible),
-                    nonidentity_mass * condition_counts.astype(np.float64) / n_ops,
+                    nonidentity_mass
+                    * condition_counts.astype(np.float64)
+                    / n_observables,
                 ),
             )
         drawn.append(row)
@@ -563,7 +578,7 @@ def _draw_batched(
 def _draw_entrywise(
     root: np.random.Generator,
     sigmas: tuple[float, ...],
-    n_ops: int,
+    n_observables: int,
     n_conditions: int,
     n_visible: int,
     caps: tuple[int | None, ...],
@@ -585,7 +600,7 @@ def _draw_entrywise(
                 rng = np.random.default_rng(int(seeds[bandwidth, condition, attempt]))
                 masks, weights = sample_nonidentity_masks(
                     rng,
-                    n_ops,
+                    n_observables,
                     n_visible,
                     _bandwidth(sigma),
                 )
@@ -604,7 +619,7 @@ def _draw_entrywise(
 
 def operator_bank(
     sigmas: tuple[float, ...],
-    n_ops: int,
+    n_observables: int,
     n_conditions: int,
     n_visible: int,
     seed: int,
@@ -614,7 +629,7 @@ def operator_bank(
 ) -> OperatorBank:
     """Draw a compressed operator bank for every (bandwidth, condition).
 
-    ``n_ops`` is the number of nonidentity draws per entry.  The function pads
+    ``n_observables`` is the number of nonidentity draws per entry.  The function pads
     entries to the largest distinct count present, or to ``max_masks`` when
     given.  Pass a fixed width when the trainer will hand the bank to a compiled
     step as an argument, so that refreshed banks keep one shape.  With
@@ -631,8 +646,8 @@ def operator_bank(
     """
     if not sigmas:
         raise ValueError("sigmas must not be empty")
-    if n_ops < 1:
-        raise ValueError("n_ops must be positive")
+    if n_observables < 1:
+        raise ValueError("n_observables must be positive")
     if n_conditions < 1:
         raise ValueError("n_conditions must be positive")
     if n_visible < 1:
@@ -659,7 +674,7 @@ def operator_bank(
         drawn = _draw_entrywise(
             root,
             sigmas,
-            n_ops,
+            n_observables,
             n_conditions,
             n_visible,
             caps,
@@ -669,7 +684,7 @@ def operator_bank(
         drawn = _draw_batched(
             root,
             sigmas,
-            n_ops,
+            n_observables,
             n_conditions,
             n_visible,
             caps,
@@ -687,4 +702,4 @@ def operator_bank(
         # The int form gives one width for the whole bank.
         widths = (int(max_masks),) * len(sigmas)  # type: ignore[arg-type]
     n_masks = max(widths)
-    return _assemble_bank(sigmas, drawn, n_ops, n_visible, n_masks, widths)
+    return _assemble_bank(sigmas, drawn, n_observables, n_visible, n_masks, widths)

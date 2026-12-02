@@ -69,7 +69,7 @@ def loss(precision, key):
         TARGETS,
         key,
         sigmas=(1.0,),
-        n_ops=16,
+        n_observables=16,
         n_samples=256,
         precision=precision,
     ).loss

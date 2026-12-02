@@ -15,7 +15,7 @@ import pytest
 from iqp_cond.operators import (
     OperatorBank,
     bank_from_ragged,
-    expected_bodyness_sigmas,
+    expected_mean_weight_sigmas,
     mmd_operator_probability,
     operator_bank,
     sample_nonidentity_masks,
@@ -28,10 +28,10 @@ SIGMAS = (1.0, 2.0, 4.0)
 @pytest.mark.slow
 def test_sample_nonidentity_masks_numpy_draws_the_conditional_law() -> None:
     """The NumPy sampler follows the same law as the JAX sampler."""
-    n_visible, n_ops, sigma = 5, 100_000, 2.0
+    n_visible, n_observables, sigma = 5, 100_000, 2.0
     masks, weights = sample_nonidentity_masks(
         np.random.default_rng(0),
-        n_ops,
+        n_observables,
         n_visible,
         sigma,
     )
@@ -60,9 +60,9 @@ def test_sample_nonidentity_masks_numpy_draws_the_conditional_law() -> None:
         ],
     )
     observed = np.zeros(2**n_visible)
-    observed[codes] = np.asarray(weights) * n_ops / nonidentity_mass
-    expected_counts = n_ops * analytic
-    sigma_counts = np.sqrt(n_ops * analytic * (1.0 - analytic))
+    observed[codes] = np.asarray(weights) * n_observables / nonidentity_mass
+    expected_counts = n_observables * analytic
+    sigma_counts = np.sqrt(n_observables * analytic * (1.0 - analytic))
     reachable = expected_counts > 25.0
     assert reachable.any()
     assert np.all(
@@ -75,27 +75,27 @@ def test_sample_nonidentity_masks_numpy_draws_the_conditional_law() -> None:
 def test_sample_nonidentity_masks_jax_draws_the_conditional_law() -> None:
     """The JIT sampler must draw exactly ``P(a | a != 0)`` with mass weights.
 
-    Identity never appears, each weight is ``Q+ / n_ops``, and the empirical
+    Identity never appears, each weight is ``Q+ / n_observables``, and the empirical
     mask frequencies match the analytic conditional Bernoulli law.
     """
-    n_visible, n_ops, sigma = 5, 100_000, 2.0
+    n_visible, n_observables, sigma = 5, 100_000, 2.0
     masks, weights = sample_nonidentity_masks_jax(
         jax.random.PRNGKey(0),
-        n_ops,
+        n_observables,
         n_visible,
         sigma,
     )
     masks = np.asarray(masks)
-    assert masks.shape == (n_ops, n_visible)
+    assert masks.shape == (n_observables, n_visible)
     assert np.isin(masks, (0.0, 1.0)).all()
     assert np.all(masks.sum(axis=1) > 0.0)
 
     p = float(mmd_operator_probability(sigma))
     nonidentity_mass = 1.0 - (1.0 - p) ** n_visible
-    assert np.allclose(np.asarray(weights), nonidentity_mass / n_ops)
+    assert np.allclose(np.asarray(weights), nonidentity_mass / n_observables)
 
     codes = (masks * 2 ** np.arange(n_visible)).sum(axis=1).astype(int)
-    empirical = np.bincount(codes, minlength=2**n_visible) / n_ops
+    empirical = np.bincount(codes, minlength=2**n_visible) / n_observables
     analytic = np.array(
         [
             (
@@ -117,12 +117,14 @@ def test_sample_nonidentity_masks_jax_rejects_bad_sigma() -> None:
 
 
 def test_samplers_validate_their_arguments() -> None:
-    with pytest.raises(ValueError, match="n_ops and n_visible must be positive"):
+    with pytest.raises(
+        ValueError, match="n_observables and n_visible must be positive"
+    ):
         sample_nonidentity_masks_jax(jax.random.PRNGKey(0), 0, 3, 1.0)
     for arguments in ((0, 3, 1.0), (4, 3, 0.0)):
         with pytest.raises(
             ValueError,
-            match="n_ops, n_qubits, and sigma must be positive",
+            match="n_observables, n_qubits, and sigma must be positive",
         ):
             sample_nonidentity_masks(np.random.default_rng(0), *arguments)
 
@@ -144,7 +146,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0,),
             masks=jnp.zeros(3),
             weights=weights,
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
             n_masks=2,
         )
@@ -153,7 +155,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0,),
             masks=masks,
             weights=jnp.zeros((1, 1, 3)),
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
             n_masks=2,
         )
@@ -162,7 +164,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0, 2.0),
             masks=masks,
             weights=weights,
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
             n_masks=2,
         )
@@ -171,7 +173,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0,),
             masks=masks,
             weights=weights,
-            n_ops=2,
+            n_observables=2,
             n_visible=3,
             n_masks=2,
         )
@@ -180,7 +182,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0,),
             masks=masks,
             weights=weights,
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
             n_masks=3,
         )
@@ -189,7 +191,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0,),
             masks=jnp.zeros((1, 0, 2, 4)),
             weights=jnp.zeros((1, 0, 2)),
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
             n_masks=2,
         )
@@ -198,7 +200,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0,),
             masks=masks,
             weights=weights,
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
             n_masks=2,
             widths=(1, 2),
@@ -208,7 +210,7 @@ def test_bank_dataclass_validates_static_shapes() -> None:
             sigmas=(1.0,),
             masks=masks,
             weights=weights,
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
             n_masks=2,
             widths=(3,),
@@ -223,7 +225,7 @@ def test_bank_from_ragged_validates_entry_counts() -> None:
             sigmas=(1.0, 2.0),
             masks=masks,
             weights=weights,
-            n_ops=2,
+            n_observables=2,
             n_visible=4,
         )
 
@@ -314,7 +316,7 @@ def test_compressed_bank_shrinks_the_mask_set() -> None:
     """At a small qubit count the bank holds fewer masks than the draw budget."""
     bank = operator_bank((4.0,), 2000, 1, 8, seed=3)
     assert bank.n_masks < 2000  # duplicates collapse
-    assert bank.n_ops == 2000
+    assert bank.n_observables == 2000
 
 
 def test_operator_bank_evaluates_each_bandwidth_at_its_own_width() -> None:
@@ -358,8 +360,8 @@ def test_bank_reproduces_the_conditional_mask_law() -> None:
     """
     import math
 
-    n_visible, n_ops, sigma = 3, 200_000, 2.0
-    bank = operator_bank((sigma,), n_ops, 1, n_visible, seed=0)
+    n_visible, n_observables, sigma = 3, 200_000, 2.0
+    bank = operator_bank((sigma,), n_observables, 1, n_visible, seed=0)
     masks, weights = bank.entry(0, 0)
     masks = np.asarray(masks)
     weights = np.asarray(weights)
@@ -382,7 +384,7 @@ def test_bank_reproduces_the_conditional_mask_law() -> None:
 
 
 def test_operator_bank_rejects_invalid_inputs() -> None:
-    with pytest.raises(ValueError, match="n_ops must be positive"):
+    with pytest.raises(ValueError, match="n_observables must be positive"):
         operator_bank(SIGMAS, 0, 2, 4, seed=0)
     with pytest.raises(ValueError, match="n_visible must be positive"):
         operator_bank(SIGMAS, 8, 2, 0, seed=0)
@@ -392,34 +394,34 @@ def test_operator_bank_rejects_invalid_inputs() -> None:
         operator_bank((), 8, 2, 4, seed=0)
 
 
-def test_expected_bodyness_sigmas_inverts_the_mask_law() -> None:
-    """A bodyness target K maps to the sigma whose mean mask weight is K."""
+def test_expected_mean_weight_sigmas_inverts_the_mask_law() -> None:
+    """A mean-weight target K maps to the sigma whose mean mask weight is K."""
     n_visible = 12
-    sigmas = expected_bodyness_sigmas(n_visible, targets=(2.0, 3.0, 5.88))
+    sigmas = expected_mean_weight_sigmas(n_visible, targets=(2.0, 3.0, 5.88))
     for sigma, target in zip(sigmas, (2.0, 3.0, 5.88), strict=True):
         rebuilt = n_visible * float(mmd_operator_probability(sigma))
         assert rebuilt == pytest.approx(target, rel=1e-12, abs=1e-12)
 
 
-def test_expected_bodyness_sigmas_defaults_and_cap() -> None:
+def test_expected_mean_weight_sigmas_defaults_and_cap() -> None:
     """The default targets are (2, n/4, 0.49 n), capped at 0.49 n."""
     n_visible = 12
-    default = expected_bodyness_sigmas(n_visible)
-    explicit = expected_bodyness_sigmas(n_visible, targets=(2.0, 3.0, 5.88))
+    default = expected_mean_weight_sigmas(n_visible)
+    explicit = expected_mean_weight_sigmas(n_visible, targets=(2.0, 3.0, 5.88))
     assert default == explicit
 
     # For n = 3 the low target 2 exceeds n/2 and is capped at 0.49 n.
-    capped = expected_bodyness_sigmas(3)
-    assert capped == expected_bodyness_sigmas(3, targets=(1.47, 0.75, 1.47))
+    capped = expected_mean_weight_sigmas(3)
+    assert capped == expected_mean_weight_sigmas(3, targets=(1.47, 0.75, 1.47))
 
 
-def test_expected_bodyness_sigmas_rejects_invalid_inputs() -> None:
+def test_expected_mean_weight_sigmas_rejects_invalid_inputs() -> None:
     with pytest.raises(ValueError, match="n_visible must be positive"):
-        expected_bodyness_sigmas(0)
-    with pytest.raises(ValueError, match="bodyness targets must be positive"):
-        expected_bodyness_sigmas(8, targets=())
-    with pytest.raises(ValueError, match="bodyness targets must be positive"):
-        expected_bodyness_sigmas(8, targets=(0.0,))
+        expected_mean_weight_sigmas(0)
+    with pytest.raises(ValueError, match="mean-weight targets must be positive"):
+        expected_mean_weight_sigmas(8, targets=())
+    with pytest.raises(ValueError, match="mean-weight targets must be positive"):
+        expected_mean_weight_sigmas(8, targets=(0.0,))
 
 
 def _conditional_bit_law(sigma: np.ndarray) -> tuple[np.ndarray, float]:

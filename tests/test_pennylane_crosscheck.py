@@ -416,7 +416,7 @@ def test_mmd_expectation_matches_exact_pennylane_value() -> None:
     Monte Carlo error.
     """
     sigma = 2.0
-    n_ops, n_samples, n_keys = 32, 64, 240
+    n_observables, n_samples, n_keys = 32, 64, 240
     angles = angles_for(seed=17)
     ansatz = ciqp.Ansatz.complete(N_QUBITS)
     rng = np.random.default_rng(18)
@@ -468,7 +468,7 @@ def test_mmd_expectation_matches_exact_pennylane_value() -> None:
             targets,
             key,
             sigmas=(sigma,),
-            n_ops=n_ops,
+            n_observables=n_observables,
             n_samples=n_samples,
         ).loss
 
@@ -676,7 +676,7 @@ def test_mmd_expectation_matches_exact_pennylane_value_with_bank() -> None:
     loss averages those entries over bandwidths and conditions.
     """
     sigmas = (1.5, 3.0)
-    n_ops, n_samples, n_keys = 24, 32, 120
+    n_observables, n_samples, n_keys = 24, 32, 120
     angles = angles_for(seed=37)
     ansatz = ciqp.Ansatz.complete(N_QUBITS)
     generators = np.asarray(ansatz.generators)
@@ -691,7 +691,7 @@ def test_mmd_expectation_matches_exact_pennylane_value_with_bank() -> None:
             for c in range(N_CONDITIONS)
         ],
     )
-    bank = operator_bank(sigmas, n_ops, N_CONDITIONS, N_VISIBLE, seed=39)
+    bank = operator_bank(sigmas, n_observables, N_CONDITIONS, N_VISIBLE, seed=39)
 
     exact = np.zeros((len(sigmas), N_CONDITIONS))
     for bandwidth in range(len(sigmas)):
