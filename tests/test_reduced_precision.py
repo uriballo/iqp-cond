@@ -222,32 +222,22 @@ def test_a_coarse_backward_knob_changes_only_the_gradient(
 
 
 def test_stochastic_rounding_of_one_backward_knob_is_unbiased(data):
-    from iqp_cond.loss import _mmd_entries, _mmd_from_entries
+    from iqp_cond.loss import prepare_mmd
 
     model = data["model"]
-    entries = _mmd_entries(
+    prepared = prepare_mmd(
+        model.ansatz.generators,
         model.encoder,
         jnp.asarray(data["targets"]),
         jax.random.key(3),
-        bank=None,
         sigmas=(1.0, 2.0),
         n_observables=16,
         n_samples=64,
-        shared_samples=False,
     )
 
     def gradient(recipe, key):
         return jax.grad(
-            lambda p: (
-                _mmd_from_entries(
-                    p,
-                    model.ansatz.generators,
-                    model.encoder,
-                    entries,
-                    precision=recipe,
-                    rounding_key=key,
-                ).loss
-            )
+            lambda p: prepared(p, precision=recipe, rounding_key=key).loss
         )(jnp.asarray(data["params"]))
 
     exact = gradient("fp64", None)

@@ -71,6 +71,16 @@ class ExactEncoder(Encoder, Protocol):
         """Return normalised ``(C, 2**n)`` amplitudes ``<z|H^n|phi(c)>``."""
 
 
+@runtime_checkable
+class _PolarRatioEncoder(Protocol):
+    """Optional log-polar fast path for encoders with complex amplitude ratios."""
+
+    def log_amplitude_ratios(
+        self, samples: jnp.ndarray, masks: jnp.ndarray
+    ) -> tuple[jnp.ndarray, jnp.ndarray] | None:
+        """Return ``(log_magnitudes, arguments)`` when complex, or ``None``."""
+
+
 def _safe_ratio(numerator: jnp.ndarray, denominator: jnp.ndarray) -> jnp.ndarray:
     """Divide, mapping division by zero to zero."""
     return jnp.where(denominator != 0.0, numerator / denominator, 0.0)

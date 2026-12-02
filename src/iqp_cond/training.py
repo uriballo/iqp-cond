@@ -23,12 +23,12 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from ._precision import Precision, _rounding_key, resolve_precision
+from ._precision import Precision, resolve_precision
 from .encoders import Encoder
 from .encoders.base import _check_condition_pytree, _select_condition
 from .guidelines import guideline
 from .initialization import parameters_from_data
-from .loss import TargetMoments, _Entries, _mmd_entries, _mmd_from_entries, mmd
+from .loss import TargetMoments, mmd, prepare_mmd
 from .model import ConditionalModel
 from .operators import OperatorBank, expected_mean_weight_sigmas, operator_bank
 
@@ -569,42 +569,25 @@ def _make_validation(
     own bank.
     """
     moments = isinstance(validation_targets, TargetMoments)
-    key = jax.random.PRNGKey(seed + 1_000_000)
-    entries = _mmd_entries(
+    prepared = prepare_mmd(
+        model.generators,
         model.encoder,
         validation_targets if moments else jnp.asarray(validation_targets),
-        key,
-        bank=validation_targets.bank if moments else None,
+        jax.random.PRNGKey(seed + 1_000_000),
         sigmas=None if moments else sigmas,
         n_observables=None if moments else config.validation_n_observables,
         n_samples=config.validation_n_reference_samples,
         shared_samples=False,
+        precision=config.precision,
+        sample_chunk=config.sample_chunk,
         observable_chunk=config.observable_chunk,
     )
 
     @jax.jit
-    def validation_loss(
-        current_params: jnp.ndarray,
-        encoders: Encoder,
-        entries: tuple[_Entries, ...],
-    ) -> jnp.ndarray:
-        return _mmd_from_entries(
-            current_params,
-            model.generators,
-            encoders,
-            entries,
-            precision=config.precision,
-            sample_chunk=config.sample_chunk,
-            observable_chunk=config.observable_chunk,
-            # Fixed bits, like the fixed entries, keep validation comparable.
-            rounding_key=_rounding_key(key),
-        ).loss
+    def validation_loss(current_params: jnp.ndarray, objective) -> jnp.ndarray:
+        return objective(current_params).loss
 
-    return lambda current_params: validation_loss(
-        current_params,
-        model.encoder,
-        entries,
-    )
+    return lambda current_params: validation_loss(current_params, prepared)
 
 
 def train(

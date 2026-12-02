@@ -8,11 +8,10 @@ from the post-Hadamard reference state.  The encoder supplies
 Both pieces are classically computable, so the estimator is unbiased with
 bounded variance and its parameter gradient is available in closed form.
 
-:func:`estimate_pauli_z` validates its inputs and pads visible-width masks
-with identity on the ancillas.  :func:`estimate_pauli_z_unchecked` skips both
-checks and is safe to trace under ``jax.jit``.  Either function accepts a
-random key or pre-drawn reference samples, so several mask banks can share
-one draw.
+:func:`estimate_pauli_z` validates static shapes, pads visible-width masks with
+identity on the ancillas, and checks binary values on concrete inputs while
+staying traceable under ``jax.jit``.  It accepts either a random key or
+pre-drawn reference samples, so several mask banks can share one draw.
 """
 
 from __future__ import annotations
@@ -24,12 +23,11 @@ import jax.numpy as jnp
 
 from ._layout import pad_visible_masks
 from ._precision import Precision, _Arithmetic, _rounding_key, resolve_precision
-from .encoders import AngleEncoder, Encoder
+from .encoders.base import Encoder, _PolarRatioEncoder
 
 __all__ = [
     "ExpectationEstimate",
     "estimate_pauli_z",
-    "estimate_pauli_z_unchecked",
 ]
 
 
@@ -67,7 +65,10 @@ jax.tree_util.register_dataclass(
 
 
 def _validate_binary(name: str, values: jnp.ndarray) -> None:
-    if not bool(jnp.all((values == 0) | (values == 1))):
+    valid = jnp.all((values == 0) | (values == 1))
+    if isinstance(valid, jax.core.Tracer):
+        return
+    if not bool(valid):
         raise ValueError(f"{name} must contain only zeros and ones")
 
 
@@ -174,8 +175,13 @@ def _ratio_sample_values(
         encoder = jax.tree_util.tree_map(cast, encoder)
         samples = samples.astype(jnp.float32)
         masks = masks.astype(jnp.float32)
-    if isinstance(encoder, AngleEncoder) and encoder._complex:
-        log_magnitudes, arguments = encoder._log_amplitude_ratios(samples, masks)
+    polar = (
+        encoder.log_amplitude_ratios(samples, masks)
+        if isinstance(encoder, _PolarRatioEncoder)
+        else None
+    )
+    if polar is not None:
+        log_magnitudes, arguments = polar
         magnitudes = arithmetic.round(jnp.exp(log_magnitudes), "ratios")
         angles = arithmetic.round(
             arithmetic.round(arguments, "ratios") + phases, "phases"
@@ -183,6 +189,19 @@ def _ratio_sample_values(
         values = magnitudes * _trig(angles, arithmetic, jnp.cos)
         return arithmetic.round(values, "statistics")
     return _sample_values(encoder.amplitude_ratios(samples, masks), phases, arithmetic)
+
+
+def _character_samples(
+    params: jnp.ndarray,
+    generators: jnp.ndarray,
+    encoder: Encoder,
+    masks: jnp.ndarray,
+    samples: jnp.ndarray,
+    arithmetic: _Arithmetic,
+) -> jnp.ndarray:
+    """Return per-sample Pauli-Z character values ``Re[R exp(i Delta f)]``."""
+    phases = _phase_differences(params, generators, masks, samples, arithmetic)
+    return _ratio_sample_values(encoder, samples, masks, phases, arithmetic)
 
 
 def _estimate(
@@ -196,8 +215,9 @@ def _estimate(
     key: jax.Array | None,
 ) -> ExpectationEstimate:
     arithmetic = _Arithmetic(precision, _rounding_key(key))
-    phases = _phase_differences(params, generators, masks, samples, arithmetic)
-    sample_values = _ratio_sample_values(encoders, samples, masks, phases, arithmetic)
+    sample_values = _character_samples(
+        params, generators, encoders, masks, samples, arithmetic
+    )
     if arithmetic.precision.statistics == "fp64":
         values = jnp.mean(sample_values, axis=1)
     else:
@@ -312,36 +332,6 @@ def estimate_pauli_z(
     drawn = _draw(encoders, key, samples, n_samples)
     _validate_sample_axes(encoders, drawn)
     _validate_binary("samples", drawn)
-    return _estimate(
-        params,
-        generators,
-        encoders,
-        masks,
-        drawn,
-        precision,
-        return_samples,
-        key,
-    )
-
-
-def estimate_pauli_z_unchecked(
-    params: jnp.ndarray,
-    generators: jnp.ndarray,
-    encoders: Encoder,
-    masks: jnp.ndarray,
-    *,
-    key: jax.Array | None = None,
-    samples: jnp.ndarray | None = None,
-    n_samples: int | None = None,
-    precision: str | Precision = "fp64",
-    return_samples: bool = False,
-) -> ExpectationEstimate:
-    """Traceable estimator kernel with no array validation and model-width masks.
-
-    Callable under ``jax.jit``. The precision name is still validated because
-    it is a static Python value.
-    """
-    drawn = _draw(encoders, key, samples, n_samples)
     return _estimate(
         params,
         generators,

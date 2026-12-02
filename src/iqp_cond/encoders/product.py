@@ -308,6 +308,16 @@ class AngleEncoder:
         amp_zero, amp_one = layered_amplitudes(self.angles, self.axes)
         return _product_log_ratios(amp_zero, amp_one, samples, masks)
 
+    def log_amplitude_ratios(
+        self,
+        samples: jnp.ndarray,
+        masks: jnp.ndarray,
+    ) -> tuple[jnp.ndarray, jnp.ndarray] | None:
+        """Return ``(log_magnitudes, arguments)`` when ratios are complex, else ``None``."""
+        if not self._complex:
+            return None
+        return self._log_amplitude_ratios(samples, masks)
+
     def amplitude_ratios(self, samples: jnp.ndarray, masks: jnp.ndarray) -> jnp.ndarray:
         """Return ``(n_conditions, n_samples, n_masks)`` product ratios.
 

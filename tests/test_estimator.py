@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import iqp_cond as ciqp
-from iqp_cond.estimator import estimate_pauli_z, estimate_pauli_z_unchecked
+from iqp_cond.estimator import estimate_pauli_z
 from iqp_cond.model import pad_visible_masks
 
 
@@ -80,16 +80,17 @@ def test_pre_drawn_samples_match_the_key_source(setup) -> None:
         masks,
         samples=drawn,
     )
-    unchecked = estimate_pauli_z_unchecked(
+    from_key = estimate_pauli_z(
         params,
         ansatz.generators,
         encoders,
         pad_visible_masks(masks, N_ANCILLAS),
-        samples=drawn,
+        key=key,
+        n_samples=32,
     )
     assert np.array_equal(
         np.asarray(from_samples.values),
-        np.asarray(unchecked.values),
+        np.asarray(from_key.values),
     )
 
 
@@ -344,13 +345,13 @@ def test_encoder_width_mismatch_is_rejected(setup) -> None:
         )
 
 
-def test_unchecked_kernel_is_jittable(setup) -> None:
+def test_estimator_is_jittable(setup) -> None:
     ansatz, encoders, _targets = setup
-    masks = np.ones((1, N_VISIBLE + N_ANCILLAS))
+    masks = np.ones((1, N_VISIBLE))
     params = np.zeros(ansatz.n_parameters)
 
     def estimate(current_params: jax.Array) -> jax.Array:
-        return estimate_pauli_z_unchecked(
+        return estimate_pauli_z(
             current_params,
             ansatz.generators,
             encoders,

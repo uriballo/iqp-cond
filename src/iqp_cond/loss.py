@@ -35,16 +35,20 @@ import jax.numpy as jnp
 from ._precision import Precision, _Arithmetic, _rounding_key, resolve_precision
 from .encoders import Encoder
 from .encoders.base import _check_condition_pytree, _condition_rows
-from .estimator import _phase_differences, _ratio_sample_values
+from .estimator import _character_samples
 from .operators import OperatorBank, sample_nonidentity_masks_jax
 
 __all__ = [
     "ConditionalMMDResult",
+    "PreparedMMD",
     "TargetMoments",
     "hamming_rbf",
     "mmd",
+    "prepare_mmd",
     "target_moments",
 ]
+
+_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -93,7 +97,6 @@ def target_moments(
 
 
 def _validate_loss_inputs(
-    params: jnp.ndarray,
     generators: jnp.ndarray,
     n_conditions: int,
     n_data_qubits: int,
@@ -113,8 +116,6 @@ def _validate_loss_inputs(
             f"encoder acts on {encoders.n_qubits} qubits but generators "
             f"cover {generators.shape[1]}",
         )
-    if params.shape != (generators.shape[0],):
-        raise ValueError("params must have shape (n_generators,)")
     if encoders.n_conditions != n_conditions:
         raise ValueError(
             f"encoder covers {encoders.n_conditions} conditions but targets "
@@ -369,18 +370,12 @@ def _mmd_from_entries(
             weights = jnp.where(valid, weights, 0.0)
 
             def sample_sums(params, samples, valid):
-                phases = _phase_differences(
+                values = _character_samples(
                     params,
                     generators,
-                    masks,
-                    samples[None],
-                    arithmetic,
-                )
-                values = _ratio_sample_values(
                     encoder,
-                    samples[None],
                     masks,
-                    phases,
+                    samples[None],
                     arithmetic,
                 )[0]
                 values = jnp.where(valid[:, None], values, 0.0)
@@ -419,6 +414,162 @@ def _mmd_from_entries(
         loss=jnp.mean(per_bandwidth_condition),
         per_condition=jnp.mean(per_bandwidth_condition, axis=0),
         per_bandwidth_condition=per_bandwidth_condition,
+    )
+
+
+def _validate_chunks(
+    precision: str | Precision,
+    sample_chunk: int | None,
+    observable_chunk: int | None,
+) -> None:
+    resolved = resolve_precision(precision)
+    for name, chunk in (
+        ("sample_chunk", sample_chunk),
+        ("observable_chunk", observable_chunk),
+    ):
+        if chunk is not None and chunk < 1:
+            raise ValueError(f"{name} must be positive")
+        if chunk is not None and resolved.rounding != "nearest":
+            # The scan's chunks would draw the same stochastic-rounding bits.
+            raise ValueError(f"{name} supports round-to-nearest only")
+
+
+@dataclass(frozen=True)
+class PreparedMMD:
+    """Fixed-randomness MMD objective reusable across parameter evaluations.
+
+    Built by :func:`prepare_mmd`, which draws the parameter-independent
+    observables, reference samples, and target moments once.  Calling the
+    object evaluates those draws at ``params``; optional ``precision`` and
+    ``rounding_key`` overrides let callers compare precisions or rounding
+    draws on identical samples and observables.
+    """
+
+    generators: jnp.ndarray
+    encoders: Encoder
+    entries: tuple[_Entries, ...]
+    precision: str | Precision
+    sample_chunk: int | None
+    observable_chunk: int | None
+    rounding_key: jax.Array | None
+
+    def __call__(
+        self,
+        params: jnp.ndarray,
+        *,
+        precision: str | Precision | None = None,
+        rounding_key: object = _UNSET,
+    ) -> ConditionalMMDResult:
+        params = jnp.asarray(params, dtype=jnp.float64)
+        if params.shape != (self.generators.shape[0],):
+            raise ValueError("params must have shape (n_generators,)")
+        active_precision = self.precision if precision is None else precision
+        _validate_chunks(active_precision, self.sample_chunk, self.observable_chunk)
+        active_key = (
+            self.rounding_key if rounding_key is _UNSET else rounding_key
+        )
+        return _mmd_from_entries(
+            params,
+            self.generators,
+            self.encoders,
+            self.entries,
+            precision=active_precision,
+            sample_chunk=self.sample_chunk,
+            observable_chunk=self.observable_chunk,
+            rounding_key=active_key,  # type: ignore[arg-type]
+        )
+
+
+jax.tree_util.register_dataclass(
+    PreparedMMD,
+    data_fields=["generators", "encoders", "entries", "rounding_key"],
+    meta_fields=["precision", "sample_chunk", "observable_chunk"],
+)
+
+
+def prepare_mmd(
+    generators: jnp.ndarray,
+    encoders: Encoder,
+    targets: jnp.ndarray | TargetMoments,
+    key: jax.Array,
+    *,
+    bank: OperatorBank | None = None,
+    sigmas: tuple[float, ...] | None = None,
+    n_observables: int | None = None,
+    n_samples: int,
+    shared_samples: bool = False,
+    precision: str | Precision = "fp64",
+    sample_chunk: int | None = None,
+    observable_chunk: int | None = None,
+) -> PreparedMMD:
+    """Draw parameter-independent MMD inputs once and return a reusable evaluator.
+
+    Accepts the same mask, target, chunking, and precision arguments as
+    :func:`mmd`.  The returned :class:`PreparedMMD` is callable with
+    ``params`` and safe to wrap in ``jax.jit`` or ``jax.grad``.
+    """
+    _validate_chunks(precision, sample_chunk, observable_chunk)
+    generators = jnp.asarray(generators, dtype=jnp.float64)
+    if isinstance(targets, TargetMoments):
+        if bank is not None or sigmas is not None or n_observables is not None:
+            raise ValueError("target moments carry their own bank")
+        bank = targets.bank
+        n_conditions, n_data_qubits = bank.n_conditions, bank.n_visible
+    else:
+        targets = jnp.asarray(targets, dtype=jnp.float64)
+        if targets.ndim != 3:
+            raise ValueError(
+                "targets must have shape (n_conditions, n_targets, n_visible)",
+            )
+        n_conditions, _, n_data_qubits = targets.shape
+    if bank is None:
+        if not sigmas:
+            raise ValueError(
+                "pass sigmas and n_observables for fresh observables, "
+                "or a prebuilt bank",
+            )
+        if n_observables is None or n_observables < 1:
+            raise ValueError("n_observables must be positive")
+    elif sigmas is not None or n_observables is not None:
+        raise ValueError("sigmas and n_observables belong to the key mask source only")
+    _validate_loss_inputs(
+        generators,
+        n_conditions,
+        n_data_qubits,
+        encoders,
+        n_samples,
+    )
+    _check_condition_pytree(encoders)
+    if bank is not None:
+        if bank.n_conditions != n_conditions:
+            raise ValueError(
+                f"operator bank covers {bank.n_conditions} conditions but targets "
+                f"have {n_conditions}",
+            )
+        if bank.n_visible != n_data_qubits:
+            raise ValueError(
+                f"operator bank is built for {bank.n_visible} visible qubits but "
+                f"targets have {n_data_qubits}",
+            )
+    entries = _mmd_entries(
+        encoders,
+        targets,
+        key,
+        bank=bank,
+        sigmas=sigmas,
+        n_observables=n_observables,
+        n_samples=n_samples,
+        shared_samples=shared_samples,
+        observable_chunk=observable_chunk,
+    )
+    return PreparedMMD(
+        generators=generators,
+        encoders=encoders,
+        entries=entries,
+        precision=precision,
+        sample_chunk=sample_chunk,
+        observable_chunk=observable_chunk,
+        rounding_key=_rounding_key(key),
     )
 
 
@@ -466,61 +617,12 @@ def mmd(
     ``(samples, generators)``, ``(generators, observables)`` and
     ``(samples, observables)`` buffers, forward and backward.
     """
-    resolve_precision(precision)
     params = jnp.asarray(params, dtype=jnp.float64)
     generators = jnp.asarray(generators, dtype=jnp.float64)
-    if isinstance(targets, TargetMoments):
-        if bank is not None or sigmas is not None or n_observables is not None:
-            raise ValueError("target moments carry their own bank")
-        bank = targets.bank
-        n_conditions, n_data_qubits = bank.n_conditions, bank.n_visible
-    else:
-        targets = jnp.asarray(targets, dtype=jnp.float64)
-        if targets.ndim != 3:
-            raise ValueError(
-                "targets must have shape (n_conditions, n_targets, n_visible)",
-            )
-        n_conditions, _, n_data_qubits = targets.shape
-    for name, chunk in (
-        ("sample_chunk", sample_chunk),
-        ("observable_chunk", observable_chunk),
-    ):
-        if chunk is not None and chunk < 1:
-            raise ValueError(f"{name} must be positive")
-        if chunk is not None and resolve_precision(precision).rounding != "nearest":
-            # The scan's chunks would draw the same stochastic-rounding bits.
-            raise ValueError(f"{name} supports round-to-nearest only")
-    if bank is None:
-        if not sigmas:
-            raise ValueError(
-                "pass sigmas and n_observables for fresh observables, "
-                "or a prebuilt bank",
-            )
-        if n_observables is None or n_observables < 1:
-            raise ValueError("n_observables must be positive")
-    elif sigmas is not None or n_observables is not None:
-        raise ValueError("sigmas and n_observables belong to the key mask source only")
-    _validate_loss_inputs(
-        params,
+    if generators.ndim == 2 and params.shape != (generators.shape[0],):
+        raise ValueError("params must have shape (n_generators,)")
+    prepared = prepare_mmd(
         generators,
-        n_conditions,
-        n_data_qubits,
-        encoders,
-        n_samples,
-    )
-    _check_condition_pytree(encoders)
-    if bank is not None:
-        if bank.n_conditions != n_conditions:
-            raise ValueError(
-                f"operator bank covers {bank.n_conditions} conditions but targets "
-                f"have {n_conditions}",
-            )
-        if bank.n_visible != n_data_qubits:
-            raise ValueError(
-                f"operator bank is built for {bank.n_visible} visible qubits but "
-                f"targets have {n_data_qubits}",
-            )
-    entries = _mmd_entries(
         encoders,
         targets,
         key,
@@ -529,15 +631,8 @@ def mmd(
         n_observables=n_observables,
         n_samples=n_samples,
         shared_samples=shared_samples,
-        observable_chunk=observable_chunk,
-    )
-    return _mmd_from_entries(
-        params,
-        generators,
-        encoders,
-        entries,
         precision=precision,
         sample_chunk=sample_chunk,
         observable_chunk=observable_chunk,
-        rounding_key=_rounding_key(key),
     )
+    return prepared(params)

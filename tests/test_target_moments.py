@@ -114,3 +114,22 @@ def test_numpy_moments_work_under_jit_with_reduced_statistics():
         ).loss
 
     assert np.isfinite(float(loss(data["params"])))
+
+
+def test_model_mmd_accepts_target_moments():
+    data = inputs()
+    model = data["model"]
+    bank = operator_bank((1.0,), 16, model.encoder.n_conditions, model.visible, seed=4)
+    targets = TargetMoments(bank, np.full(bank.weights.shape, 0.25))
+    key = jax.random.key(7)
+
+    via_model = model.mmd(data["params"], targets, key, n_samples=16)
+    via_fn = mmd(
+        data["params"],
+        model.generators,
+        model.encoder,
+        targets,
+        key,
+        n_samples=16,
+    )
+    np.testing.assert_array_equal(np.asarray(via_model.loss), np.asarray(via_fn.loss))

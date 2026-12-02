@@ -23,7 +23,7 @@ from ._layout import ancilla_support, pad_visible_masks
 from ._precision import Precision
 from .encoders import Encoder
 from .estimator import ExpectationEstimate, estimate_pauli_z
-from .loss import ConditionalMMDResult, mmd
+from .loss import ConditionalMMDResult, TargetMoments, mmd
 
 if TYPE_CHECKING:
     import pennylane as qml
@@ -176,7 +176,7 @@ class ConditionalModel:
     def mmd(
         self,
         params: jnp.ndarray,
-        targets: jnp.ndarray,
+        targets: jnp.ndarray | TargetMoments,
         key: jax.Array,
         *,
         bank: OperatorBank | None = None,
@@ -189,9 +189,14 @@ class ConditionalModel:
         observable_chunk: int | None = None,
     ) -> ConditionalMMDResult:
         """Condition-balanced multiscale MMD against visible-width targets."""
-        if targets.shape[-1] != self.visible:
+        n_target_visible = (
+            targets.bank.n_visible
+            if isinstance(targets, TargetMoments)
+            else targets.shape[-1]
+        )
+        if n_target_visible != self.visible:
             raise ValueError(
-                f"targets have {targets.shape[-1]} visible qubits but the model "
+                f"targets have {n_target_visible} visible qubits but the model "
                 f"declares {self.visible}",
             )
         return mmd(
