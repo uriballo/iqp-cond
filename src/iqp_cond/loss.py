@@ -5,16 +5,16 @@ expansion, so the squared MMD is a weighted sum over Fourier masks whose
 probability under each bandwidth is Bernoulli with
 ``p = (1 - exp(-1/(2 sigma^2))) / 2``.  The loss averages over conditions and
 bandwidths and uses the unbiased ``(B-1)`` normalization for both target and
-model moments.  The remaining inputs are sampled observables, sampled bitstrings,
-and amplitude ratios, all classically computable by the encoder.
+model moments.  The remaining inputs are sampled observables, sampled
+bitstrings, and amplitude ratios, all classically computable by the encoder.
 
-:func:`mmd` is the single objective; its observables come from exactly one of two
-sources, which differ in cost and statistics, not in target:
+:func:`mmd` is the single objective; its observables come from exactly one of
+two sources, which differ in cost and statistics, not in target:
 
 ``key``
-    Draw nonidentity observables afresh, one draw per condition and bandwidth.  This
-    path has no host loop, but it does not compress duplicates either, so at
-    equal draw budgets it evaluates more mask columns.
+    Draw nonidentity observables afresh, one draw per condition and bandwidth.
+    This path has no host loop, but it does not compress duplicates either, so
+    at equal draw budgets it evaluates more mask columns.
 ``bank``
     Evaluate a prebuilt compressed
     :class:`~iqp_cond.operators.OperatorBank` with duplicates collapsed to
@@ -441,9 +441,9 @@ def mmd(
     """Estimate the condition-balanced multiscale squared MMD.
 
     ``key`` always supplies the reference-state randomness.  Pass ``sigmas``
-    and ``n_observables`` to draw fresh nonidentity observables from that key, or pass
-    ``bank`` to evaluate a prebuilt compressed bank instead; the two mask
-    sources are exclusive; each bandwidth is a scalar or a vector of one
+    and ``n_observables`` to draw fresh nonidentity observables from that key,
+    or pass ``bank`` to evaluate a prebuilt compressed bank instead.  The two
+    mask sources are exclusive.  Each bandwidth is a scalar or a vector of one
     bandwidth per visible qubit.  ``encoders`` must be a JAX pytree whose array
     leaves share a leading condition axis; the conditions are vectorized.
 

@@ -602,7 +602,7 @@ def test_observable_chunk_matches_the_monolithic_objective(sample_chunk) -> None
 
 
 def test_chunked_gradient_memory_follows_one_block() -> None:
-    """The compiled step holds a few (chunk, generators) blocks, not one per peeled block.
+    """The compiled step holds a few (chunk, generators) blocks, not one per block.
 
     Peeling the first and remainder blocks off the scans left them beside the
     scans at the top level, where XLA kept them all live: about 34 blocks here
@@ -628,7 +628,9 @@ def test_chunked_gradient_memory_follows_one_block() -> None:
         ).loss
 
     step = jax.jit(jax.value_and_grad(loss))
-    compiled = step.lower(jnp.zeros(ansatz.n_parameters), jax.random.PRNGKey(0)).compile()
+    compiled = step.lower(
+        jnp.zeros(ansatz.n_parameters), jax.random.PRNGKey(0)
+    ).compile()
     block_bytes = chunk * ansatz.n_parameters * 8
     assert compiled.memory_analysis().temp_size_in_bytes < 8 * block_bytes
 

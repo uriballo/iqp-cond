@@ -6,9 +6,9 @@ bandwidth uniformly, so the expected loss and gradient of that update equal the
 condition-balanced multiscale objective.  The trainer selects checkpoints on a
 held-out validation split by the full objective.
 
-Step refresh draws a fixed number of observables directly in JAX for the selected
-objective cell; cache refresh selects that cell from one full bank retained for
-the fit. Validation uses fixed randomness so checkpoint scores stay comparable.
+Step refresh draws the selected cell's observables directly in JAX; cache
+refresh selects that cell from one full bank retained for the fit.  Validation
+uses fixed randomness so checkpoint scores stay comparable.
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ class TrainingConfig:
 
         Explicit ``sigmas`` win; otherwise the default mean-weight targets
         ``(2, n/4, 0.49 n)`` are converted with
-        :func:`iqp_cond.expected_mean_weight_sigmas`.
+        :func:`iqp_cond.operators.expected_mean_weight_sigmas`.
         """
         if self.sigmas is not None:
             return self.sigmas
@@ -358,10 +358,9 @@ def _make_training_steps(
     per-step refresh the bandwidth indexes ``sigmas``; under cache refresh it
     switches between the bank's bandwidths, whose evaluated widths differ.
     ``settings`` lists the distinct ``(reference samples, observables)`` pairs
-    of the cells,
-    which fix the shapes of the loss.  Each update's setting index switches
-    to its pair, so the program traces one branch per pair and runs only the
-    selected one.
+    of the cells, which fix the shapes of the loss.  Each update's setting
+    index switches to its pair, so the program traces one branch per pair and
+    runs only the selected one.
     """
 
     def cell_loss(
@@ -564,9 +563,10 @@ def _make_validation(
 ) -> Callable[[jnp.ndarray], jnp.ndarray]:
     """Return the fixed-randomness validation MMD as a function of parameters.
 
-    Every checkpoint would redraw the same observables and samples, so they are drawn
-    once for the fit; the ratios and phases are recomputed at each checkpoint.
-    Moment targets are evaluated on every mask of their own bank.
+    Every checkpoint would redraw the same observables and reference samples,
+    so they are drawn once for the fit; the ratios and phases are recomputed at
+    each checkpoint.  Moment targets are evaluated on every observable of their
+    own bank.
     """
     moments = isinstance(validation_targets, TargetMoments)
     key = jax.random.PRNGKey(seed + 1_000_000)

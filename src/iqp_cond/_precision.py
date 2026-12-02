@@ -261,7 +261,9 @@ class Precision:
     it is rounded to ``gemm_inputs``, and an unset ``backward_accumulate``
     sums as the forward contraction does.  Under the split variant only the
     two knobs round, an unset one not at all, so the split variant isolates
-    each of them.
+    each of them.  The block-scaled formats apply to ``gemm_inputs`` and
+    ``phase_gradient`` only, blocked along the axis each product sums over:
+    the generators and the reference samples.
 
     Below fp32, ``gemm_accumulate`` follows ``accumulation``: ``"blocked"``,
     the default, keeps a genuine low-precision accumulator (blocks of 32 and a
