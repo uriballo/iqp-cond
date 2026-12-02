@@ -79,9 +79,9 @@ class ExactEncoder(Encoder, Protocol):
 
 @runtime_checkable
 class _PolarRatioEncoder(Protocol):
-    """Optional log-polar fast path for encoders with complex amplitude ratios."""
+    """Internal log-polar fast path for encoders with complex amplitude ratios."""
 
-    def log_amplitude_ratios(
+    def _log_polar_ratios(
         self, samples: jnp.ndarray, masks: jnp.ndarray
     ) -> tuple[jnp.ndarray, jnp.ndarray] | None:
         """Return ``(log_magnitudes, arguments)`` when complex, or ``None``."""

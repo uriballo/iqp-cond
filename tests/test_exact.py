@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from fp64_golden import inputs
 
 import iqp_cond as ciqp
-from iqp_cond.exact import probabilities
+from iqp_cond.exact import probabilities, walsh_hadamard
 
 
 @pytest.mark.parametrize("n_visible", [None, 3], ids=["all visible", "two ancillas"])
@@ -61,3 +62,16 @@ def test_single_precision_probabilities_match_to_float32_roundoff():
         model.probabilities(data["params"], device="lightning.qubit"),
         atol=1e-6,
     )
+
+
+def test_probabilities_and_walsh_hadamard_reject_invalid_inputs():
+    data = inputs()
+    model = data["model"]
+    with pytest.raises(ValueError, match="exact Walsh-Hadamard"):
+        model.probabilities(
+            data["params"], device="lightning.qubit", dtype=np.complex64
+        )
+    with pytest.raises(ValueError, match="complex floating"):
+        probabilities(model, data["params"], dtype=np.float32)
+    with pytest.raises(ValueError, match="1D with length 8"):
+        walsh_hadamard(jnp.ones((2, 8)), 3)

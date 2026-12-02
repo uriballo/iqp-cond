@@ -434,7 +434,7 @@ def _validate_chunks(
             raise ValueError(f"{name} supports round-to-nearest only")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class PreparedMMD:
     """Fixed-randomness MMD objective reusable across parameter evaluations.
 

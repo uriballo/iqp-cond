@@ -411,10 +411,10 @@ def _make_training_steps(
 
         def cell(index: int) -> jnp.ndarray:
             width = pool.width(index)
-            masks = pool.masks[index, condition, :width]
-            weights = pool.weights[index, condition, :width]
             moments = targets.moments[index, condition, :width]
             if config.mask_refresh == STEP:
+                masks = pool.masks[index, condition, :width]
+                weights = pool.weights[index, condition, :width]
                 mask_key = jax.random.fold_in(jax.random.fold_in(random_key, step), 1)
                 mass = jnp.sum(weights)
                 drawn = jax.random.choice(
@@ -422,16 +422,17 @@ def _make_training_steps(
                 )
                 masks, moments = masks[drawn], moments[drawn]
                 weights = jnp.full(n_observables, mass / n_observables)
-                width = n_observables
-            cell_bank = OperatorBank(
-                sigmas=(pool.sigmas[index],),
-                masks=masks[None, None],
-                weights=weights[None, None],
-                n_observables=pool.n_observables,
-                n_visible=pool.n_visible,
-                n_masks=width,
-                widths=(width,),
-            )
+                cell_bank = OperatorBank(
+                    sigmas=(pool.sigmas[index],),
+                    masks=masks[None, None],
+                    weights=weights[None, None],
+                    n_observables=pool.n_observables,
+                    n_visible=pool.n_visible,
+                    n_masks=n_observables,
+                    widths=(n_observables,),
+                )
+            else:
+                cell_bank = pool.cell(index, condition)
             return mmd(
                 params,
                 model.generators,

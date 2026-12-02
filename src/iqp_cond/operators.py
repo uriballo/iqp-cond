@@ -80,10 +80,23 @@ def _bandwidth(sigma) -> float | tuple[float, ...]:
     return float(sigma)
 
 
+def _first_bit_cdf(p: np.ndarray) -> tuple[np.ndarray, float]:
+    """CDF of a nonidentity mask's first set bit, and the nonidentity mass."""
+    lead = np.concatenate([[1.0], np.cumprod(1.0 - p)[:-1]])
+    first = p * lead
+    mass = float(np.sum(first))
+    return np.cumsum(first) / mass, mass
+
+
 def mmd_operator_probability(sigma: float | jnp.ndarray) -> jnp.ndarray:
     """Return the Bernoulli probability for Fourier observable masks."""
     sigma = jnp.asarray(sigma, dtype=jnp.float64)
     return (1.0 - jnp.exp(-1.0 / (2.0 * sigma**2))) / 2.0
+
+
+def _mask_probability(sigma: float) -> float:
+    """Scalar mask probability for the host-side bank path."""
+    return (1.0 - math.exp(-1.0 / (2.0 * sigma * sigma))) / 2.0
 
 
 def sample_nonidentity_masks_jax(
@@ -114,8 +127,6 @@ def sample_nonidentity_masks_jax(
         raise ValueError("sigma must be positive")
     p = mmd_operator_probability(sigma)
     if jnp.ndim(p) == 1:
-        # Per-qubit probabilities: the first set bit by inverse CDF, the bits
-        # after it independent, the bits before it zero.
         lead = jnp.concatenate([jnp.ones(1), jnp.cumprod(1.0 - p)[:-1]])
         first_pmf = p * lead
         mass = jnp.sum(first_pmf)
@@ -152,6 +163,97 @@ def sample_nonidentity_masks_jax(
     masks = (bits <= threshold[:, None]).astype(jnp.float64)
     return masks, jnp.full(
         (n_observables,), nonidentity_mass / n_observables, dtype=jnp.float64
+    )
+
+
+def _conditional_weight_cdf(n_qubits: int, sigma: float) -> np.ndarray:
+    """CDF of the Hamming weight conditioned on ``k >= 1``."""
+    p = _mask_probability(sigma)
+    k = np.arange(n_qubits + 1, dtype=np.float64)
+    log_binomial = np.asarray(
+        [
+            math.lgamma(n_qubits + 1)
+            - math.lgamma(i + 1)
+            - math.lgamma(n_qubits - i + 1)
+            for i in range(n_qubits + 1)
+        ],
+    )
+    log_pmf = log_binomial + k * math.log(p) + (n_qubits - k) * math.log1p(-p)
+    pmf = np.exp(log_pmf)[1:]
+    cdf = np.cumsum(pmf)
+    return cdf / cdf[-1]
+
+
+def _sample_nonidentity_codes(
+    rng: np.random.Generator,
+    n_observables: int,
+    n_qubits: int,
+    sigma: float,
+    n_conditions: int,
+) -> np.ndarray:
+    """Draw nonidentity masks for every condition as little-endian int64 codes."""
+    cdf = _conditional_weight_cdf(n_qubits, sigma)
+    powers = 1 << np.arange(n_qubits, dtype=np.int64)
+    weights = (
+        np.searchsorted(cdf, rng.random((n_conditions, n_observables)), side="right")
+        + 1
+    )
+    ranks = rng.integers(
+        0,
+        2**32,
+        size=(n_conditions, n_observables, n_qubits),
+        dtype=np.uint32,
+    )
+    ordered = np.sort(ranks, axis=2)
+    threshold = np.take_along_axis(
+        ordered,
+        (weights - 1)[..., None],
+        axis=2,
+    )[..., 0]
+    bits = ranks <= threshold[..., None]
+    return bits.astype(np.int64) @ powers
+
+
+def _sample_nonidentity_codes_vector(
+    rng: np.random.Generator,
+    n_observables: int,
+    p: np.ndarray,
+    n_conditions: int,
+) -> np.ndarray:
+    """Per-qubit counterpart of :func:`_sample_nonidentity_codes`."""
+    n_qubits = p.size
+    cdf, _ = _first_bit_cdf(p)
+    first = np.minimum(
+        np.searchsorted(cdf, rng.random((n_conditions, n_observables)), side="right"),
+        n_qubits - 1,
+    )
+    bits = rng.random((n_conditions, n_observables, n_qubits)) < p
+    position = np.arange(n_qubits)
+    bits = np.where(position < first[..., None], False, bits)
+    bits = np.where(position == first[..., None], True, bits)
+    return bits.astype(np.int64) @ (1 << np.arange(n_qubits, dtype=np.int64))
+
+
+def _compress_codes(
+    codes: np.ndarray,
+    n_qubits: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Group-wise unique codes with counts: ``(groups, codes, counts)``."""
+    n_conditions, n_observables = codes.shape
+    groups = np.repeat(np.arange(n_conditions, dtype=np.int64), n_observables)
+    keys = (groups << np.int64(n_qubits)) | codes.ravel()
+    unique, counts = np.unique(keys, return_counts=True)
+    return (
+        unique >> np.int64(n_qubits),
+        unique & ((1 << n_qubits) - 1),
+        counts,
+    )
+
+
+def _decode_codes(codes: np.ndarray, n_qubits: int) -> np.ndarray:
+    """Expand little-endian integer codes back into 0/1 mask rows."""
+    return ((codes[:, None] >> np.arange(n_qubits, dtype=np.int64)) & 1).astype(
+        np.int32
     )
 
 
@@ -247,33 +349,51 @@ jax.tree_util.register_dataclass(
 )
 
 
-def operator_bank(
+def _draw_batched(
+    root: np.random.Generator,
+    sigmas: tuple[float, ...],
+    n_observables: int,
+    n_conditions: int,
+    n_visible: int,
+) -> list[list[tuple[np.ndarray, np.ndarray]]]:
+    """Draw every (bandwidth, condition) entry with fast int64 code compression."""
+    drawn: list[list[tuple[np.ndarray, np.ndarray]]] = []
+    for sigma in sigmas:
+        if np.ndim(sigma) == 1:
+            p_vector = np.asarray(mmd_operator_probability(jnp.asarray(sigma)))
+            _, nonidentity_mass = _first_bit_cdf(p_vector)
+            codes = _sample_nonidentity_codes_vector(
+                root, n_observables, p_vector, n_conditions
+            )
+        else:
+            p = _mask_probability(float(sigma))
+            nonidentity_mass = 1.0 - (1.0 - p) ** n_visible
+            codes = _sample_nonidentity_codes(
+                root, n_observables, n_visible, float(sigma), n_conditions
+            )
+        groups, unique_codes, counts = _compress_codes(codes, n_visible)
+        bounds = np.searchsorted(groups, np.arange(n_conditions + 1))
+        row = []
+        for condition in range(n_conditions):
+            lo, hi = int(bounds[condition]), int(bounds[condition + 1])
+            row.append(
+                (
+                    _decode_codes(unique_codes[lo:hi], n_visible),
+                    nonidentity_mass * counts[lo:hi].astype(np.float64) / n_observables,
+                )
+            )
+        drawn.append(row)
+    return drawn
+
+
+def _draw_wide(
     sigmas: tuple[float, ...],
     n_observables: int,
     n_conditions: int,
     n_visible: int,
     seed: int,
-) -> OperatorBank:
-    """Draw a compressed operator bank for every (bandwidth, condition).
-
-    Draws ``n_observables`` nonidentity masks per entry via
-    :func:`sample_nonidentity_masks_jax`, collapses duplicates to empirical
-    multiplicities, and pads each entry to the widest bandwidth while recording
-    per-bandwidth evaluation ``widths``.
-    """
-    if not sigmas:
-        raise ValueError("sigmas must not be empty")
-    if n_observables < 1:
-        raise ValueError("n_observables must be positive")
-    if n_conditions < 1:
-        raise ValueError("n_conditions must be positive")
-    if n_visible < 1:
-        raise ValueError("n_visible must be positive")
-    if not all(_valid_bandwidth(sigma, n_visible) for sigma in sigmas):
-        raise ValueError(
-            "sigmas must be positive and finite, each a scalar or one per qubit"
-        )
-
+) -> list[list[tuple[np.ndarray, np.ndarray]]]:
+    """Wide-register fallback when ``(group, mask)`` exceeds 62 bits."""
     keys = jax.random.split(jax.random.PRNGKey(seed), len(sigmas) * n_conditions)
     keys = keys.reshape((len(sigmas), n_conditions, *keys.shape[1:]))
     drawn: list[list[tuple[np.ndarray, np.ndarray]]] = []
@@ -294,11 +414,48 @@ def operator_bank(
             unique, counts = np.unique(
                 np.asarray(raw_masks, dtype=np.uint8), axis=0, return_counts=True
             )
-            unit_weight = float(raw_weights[0])
             row.append(
-                (unique.astype(np.float64), counts.astype(np.float64) * unit_weight)
+                (
+                    unique.astype(np.float64),
+                    counts.astype(np.float64) * float(raw_weights[0]),
+                )
             )
         drawn.append(row)
+    return drawn
+
+
+def operator_bank(
+    sigmas: tuple[float, ...],
+    n_observables: int,
+    n_conditions: int,
+    n_visible: int,
+    seed: int,
+) -> OperatorBank:
+    """Draw a compressed operator bank for every (bandwidth, condition).
+
+    Draws ``n_observables`` nonidentity masks per entry, collapses duplicates
+    to empirical multiplicities, and pads each entry to the widest bandwidth
+    while recording per-bandwidth evaluation ``widths``.
+    """
+    if not sigmas:
+        raise ValueError("sigmas must not be empty")
+    if n_observables < 1:
+        raise ValueError("n_observables must be positive")
+    if n_conditions < 1:
+        raise ValueError("n_conditions must be positive")
+    if n_visible < 1:
+        raise ValueError("n_visible must be positive")
+    if not all(_valid_bandwidth(sigma, n_visible) for sigma in sigmas):
+        raise ValueError(
+            "sigmas must be positive and finite, each a scalar or one per qubit"
+        )
+
+    if n_visible + max(1, (n_conditions - 1).bit_length()) > 62:
+        drawn = _draw_wide(sigmas, n_observables, n_conditions, n_visible, seed)
+    else:
+        drawn = _draw_batched(
+            np.random.default_rng(seed), sigmas, n_observables, n_conditions, n_visible
+        )
 
     widths = tuple(max(entry[0].shape[0] for entry in row) for row in drawn)
     n_masks = max(widths)

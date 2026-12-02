@@ -110,6 +110,7 @@ def test_rank_two_samples_require_a_single_condition() -> None:
         single,
         masks,
         samples=draw,
+        n_samples=16,
     )
     assert estimate.values.shape == (1, 1)
     assert estimate.n_samples == 16

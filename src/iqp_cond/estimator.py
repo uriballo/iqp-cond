@@ -85,7 +85,8 @@ def _validate_sources(
         if n_samples < 2:
             raise ValueError("n_samples must be at least two")
     elif n_samples is not None and samples is not None:
-        if int(n_samples) != samples.shape[1]:
+        sample_count = samples.shape[0] if samples.ndim == 2 else samples.shape[1]
+        if int(n_samples) != sample_count:
             raise ValueError("n_samples must match the drawn samples")
 
 
@@ -176,7 +177,7 @@ def _ratio_sample_values(
         samples = samples.astype(jnp.float32)
         masks = masks.astype(jnp.float32)
     polar = (
-        encoder.log_amplitude_ratios(samples, masks)
+        encoder._log_polar_ratios(samples, masks)
         if isinstance(encoder, _PolarRatioEncoder)
         else None
     )

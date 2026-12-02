@@ -38,7 +38,11 @@ def _phases(
 
 
 def walsh_hadamard(state: jnp.ndarray, n_qubits: int) -> jnp.ndarray:
-    """Apply ``H^n`` to a little-endian state."""
+    """Apply ``H^n`` to a 1D little-endian state of length ``2**n_qubits``."""
+    if state.ndim != 1 or state.shape[0] != 2**n_qubits:
+        raise ValueError(
+            f"state must be 1D with length {2**n_qubits}, got shape {state.shape}"
+        )
     for qubit in range(n_qubits):
         pairs = state.reshape(-1, 2, 2**qubit)
         state = jnp.stack(
@@ -60,6 +64,8 @@ def probabilities(
     encoder = model.encoder
     if not isinstance(encoder, ExactEncoder):
         raise TypeError("the encoder must provide post_hadamard_amplitudes")
+    if not jnp.issubdtype(jnp.dtype(dtype), jnp.complexfloating):
+        raise ValueError(f"dtype must be a complex floating type, got {dtype!r}")
     params_array = np.asarray(params, dtype=np.float64)
     if params_array.shape != (model.ansatz.n_parameters,):
         raise ValueError(

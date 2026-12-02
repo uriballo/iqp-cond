@@ -693,6 +693,7 @@ def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
         ansatz.generators, encoders, targets, key, **options, **precision
     )
     planned = jax.jit(lambda current, obj: obj(current))(params, prepared)
+    direct = jax.jit(prepared)(params)
 
     # The float32 estimator agrees to single precision between the eager
     # reference and the compiled evaluation, which may fuse differently.
@@ -701,5 +702,10 @@ def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
     np.testing.assert_allclose(
         planned.per_bandwidth_condition,
         sampled.per_bandwidth_condition,
+        rtol=rtol,
+    )
+    np.testing.assert_allclose(
+        direct.per_bandwidth_condition,
+        planned.per_bandwidth_condition,
         rtol=rtol,
     )

@@ -308,7 +308,7 @@ class AngleEncoder:
         amp_zero, amp_one = layered_amplitudes(self.angles, self.axes)
         return _product_log_ratios(amp_zero, amp_one, samples, masks)
 
-    def log_amplitude_ratios(
+    def _log_polar_ratios(
         self,
         samples: jnp.ndarray,
         masks: jnp.ndarray,

@@ -241,19 +241,27 @@ class ConditionalModel:
         *,
         device: str | qml.devices.Device | None = None,
         seed: int | None = None,
-        dtype: object = jnp.complex128,
+        dtype: object | None = None,
     ) -> np.ndarray:
         """Return every condition's exact visible probability distribution.
 
         When ``device`` and ``seed`` are unset and the encoder implements
         :class:`~iqp_cond.encoders.ExactEncoder`, evaluates via the fast
-        Walsh-Hadamard transform (no PennyLane required); otherwise executes on
-        the named or provided PennyLane device.
+        Walsh-Hadamard transform (no PennyLane required; ``dtype`` defaults to
+        ``complex128`` and may be ``complex64`` to halve memory); otherwise
+        executes on the named or provided PennyLane device.
         """
         if device is None and seed is None and isinstance(self.encoder, ExactEncoder):
             from .exact import probabilities as exact_probabilities
 
-            return exact_probabilities(self, params, dtype=dtype)
+            return exact_probabilities(
+                self, params, dtype=jnp.complex128 if dtype is None else dtype
+            )
+        if dtype is not None:
+            raise ValueError(
+                "dtype applies only to the exact Walsh-Hadamard path "
+                "(ExactEncoder with device=None and seed=None)"
+            )
         from .simulation import _probabilities
 
         return _probabilities(
