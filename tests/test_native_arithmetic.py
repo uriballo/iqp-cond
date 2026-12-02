@@ -78,7 +78,7 @@ def data() -> dict:
     return inputs()
 
 
-def value_and_gradient(data, recipe):
+def value_and_gradient(data, recipe, n_samples=64):
     model = data["model"]
 
     def loss(params):
@@ -90,7 +90,7 @@ def value_and_gradient(data, recipe):
             jax.random.key(3),
             sigmas=(1.0, 2.0),
             n_observables=16,
-            n_samples=64,
+            n_samples=n_samples,
             precision=recipe,
         ).loss
 
@@ -182,6 +182,22 @@ def test_a_format_without_a_native_product_warns_and_stays_exact(data, name):
         native = value_and_gradient(data, precision(**knobs, arithmetic="native"))
     emulated = value_and_gradient(data, precision(**knobs))
     np.testing.assert_allclose(native[1], emulated[1], rtol=1e-5, atol=1e-7)
+
+
+def test_a_step_without_the_nvfp4_product_matches_one_with_it(data, monkeypatch):
+    """The recipe's NVFP4 backward input on a device without NVFP4's product
+    (the L40S, say) gives the CPU's native step bit for bit, without a warning.
+    75 samples leave a partial last block of 16."""
+    recipe = precision(**RECIPE | dict(phase_gradient="nvfp4"), arithmetic="native")
+    with_product = value_and_gradient(data, recipe, n_samples=75)
+    monkeypatch.setattr(
+        "iqp_cond._precision._has_product", lambda name: name != "nvfp4"
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        without = value_and_gradient(data, recipe, n_samples=75)
+    for a, b in zip(with_product, without, strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 
 
 def test_formats_with_a_native_product_do_not_warn_on_the_cpu(data):

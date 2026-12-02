@@ -292,7 +292,11 @@ class Precision:
     ``phase_gradient`` and accumulate in fp32 (float64 when
     ``gemm_accumulate`` is fp64).  The formats below 16 bits keep the
     current-maximum scaling of each tensor; delayed scaling is not
-    implemented.  Block formats multiply through ``jax.nn.scaled_matmul``.
+    implemented.  Block formats multiply through ``jax.nn.scaled_matmul``;
+    without it (before Blackwell), an NVFP4 ``phase_gradient`` multiplies its
+    values without the per-tensor scale, exact in bf16, in a bf16 product
+    accumulated in fp32, and then divides by the tensor scale, the same
+    arithmetic as ``scaled_matmul``.
     Element-wise operations compute in fp32 between roundings, as in
     emulation, so the variants keep their meaning.  A format without a fast
     product on the device (fp6, plain fp4 and mxfp6 on any device, tf32 off
@@ -719,13 +723,17 @@ def _native_dot(
 
     The characters are exactly ``±1`` in every format.  With ``fast`` the
     product runs in the format's type and accumulates in fp32; otherwise ``x``
-    rounds to the format and the product runs in its own dtype.
+    rounds to the format and the product runs in its own dtype, apart from an
+    NVFP4 backward in float32, which multiplies in bf16
+    (:func:`_nvfp4_bf16_product`).
     """
     wide = x.dtype
     if dimensions == _BACKWARD and name in _BLOCK_FORMATS:
         # Blocks run along the samples, the axis the backward product sums over.
         if fast:
             return _scaled_product(characters.T, x.T, name).astype(wide)
+        if name == "nvfp4" and wide == jnp.float32:
+            return _nvfp4_bf16_product(characters.T, x.T)
         x = _cast(x.T, name, scaling).T
         return jax.lax.dot_general(
             characters.astype(wide), x, dimensions, precision=jax.lax.Precision.HIGHEST
@@ -807,6 +815,27 @@ def _scaled_product(
     )[0]
     # fp4 elements cannot hold NaN; a NaN flip makes its phases NaN, as emulated.
     return jnp.where(jnp.isnan(flips).any(axis=-1), jnp.nan, product / tensor_scale)
+
+
+def _nvfp4_bf16_product(characters: jnp.ndarray, flips: jnp.ndarray) -> jnp.ndarray:
+    """``characters @ flips.T`` with the flips in NVFP4, without NVFP4's product.
+
+    An NVFP4 value without its per-tensor scale, an fp4 element times its e4m3
+    block scale, has at most six significant bits, so bf16 holds it exactly.
+    The product multiplies those in bf16, accumulates in fp32 and divides the
+    sums by the tensor scale, as :func:`_scaled_product` does on Blackwell.
+    """
+    fp4 = replace(_ELEMENT_FORMATS["fp4_e2m1"], overflow="saturate")
+    blocks = _to_blocks(flips, 16)
+    tensor_scale, block_scale = _nvfp4_scales(blocks)
+    elements = _round(blocks * tensor_scale / block_scale, fp4)
+    values = _from_blocks(elements * block_scale, flips.shape[-1])
+    product = jnp.matmul(
+        characters.astype(jnp.bfloat16),
+        values.astype(jnp.bfloat16).T,
+        preferred_element_type=jnp.float32,
+    )
+    return product / tensor_scale
 
 
 @cache
@@ -939,7 +968,7 @@ class _Arithmetic:
             name = precision.format_of(knob)
             low = dtype == jnp.float32 and name not in (None, "fp64", "fp32")
             fast[knob] = low and _has_product(name)
-            if low and not fast[knob]:
+            if low and not fast[knob] and (knob, name) != ("phase_gradient", "nvfp4"):
                 _warn_upcast(knob, name)
         contract = _native_contraction(
             precision.gemm_inputs,
