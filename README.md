@@ -42,7 +42,7 @@ params = result.best_params
 draws = model.sample(params, 100, seed=0)
 ```
 
-## Unreleased
+## What's new in 0.12.0
 
 - Faster chunked steps, with the same outputs bit for bit: concrete generators of weight at most 8 build their parities by gathering their qubits instead of a matrix product, the loss builds the flip parities once per block of observables, and the chunks' checkpoints keep the phases, so the phase contraction runs once per step instead of three times (memory grows by the phases, samples times observables).
 - `target_moments` builds the target parities in a bf16 product accumulated in fp32, exact for binary inputs, instead of float64: the same moments bit for bit, about 5% off a Batch 2 step on the L40S (D-Wave and scale-free sizes).
