@@ -88,10 +88,15 @@ def target_moments(
     Shapes are ``(conditions, samples, qubits)`` for ``targets`` and
     ``(masks, qubits)`` for ``masks``.
     """
-    target_characters = 1.0 - 2.0 * jnp.mod(
-        jnp.einsum("btn,rn->btr", targets, masks),
-        2.0,
+    # Binary products in bf16 summed in fp32 give the parities exactly (sums
+    # below 2^24); on GPUs they run on the tensor cores, where float64 is slow.
+    dots = jnp.einsum(
+        "btn,rn->btr",
+        jnp.asarray(targets, jnp.bfloat16),
+        jnp.asarray(masks, jnp.bfloat16),
+        preferred_element_type=jnp.float32,
     )
+    target_characters = 1.0 - 2.0 * jnp.mod(dots, 2.0).astype(jnp.float64)
     n_targets = targets.shape[1]
     means = jnp.mean(target_characters, axis=1)
     if n_targets < 2:
