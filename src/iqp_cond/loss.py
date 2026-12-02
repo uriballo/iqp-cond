@@ -32,7 +32,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 
-from ._precision import Precision, _Arithmetic, _rounding_key, resolve_precision
+from ._precision import Precision, _Arithmetic, resolve_precision
 from .encoders import Encoder
 from .encoders.base import _check_condition_pytree, _condition_rows
 from .estimator import _character_samples
@@ -569,7 +569,7 @@ def prepare_mmd(
         precision=precision,
         sample_chunk=sample_chunk,
         observable_chunk=observable_chunk,
-        rounding_key=_rounding_key(key),
+        rounding_key=key,
     )
 
 

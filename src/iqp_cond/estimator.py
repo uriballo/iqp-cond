@@ -22,7 +22,7 @@ import jax
 import jax.numpy as jnp
 
 from ._layout import pad_visible_masks
-from ._precision import Precision, _Arithmetic, _rounding_key, resolve_precision
+from ._precision import Precision, _Arithmetic, resolve_precision
 from .encoders.base import Encoder, _PolarRatioEncoder
 
 __all__ = [
@@ -214,7 +214,7 @@ def _estimate(
     return_samples: bool,
     key: jax.Array | None,
 ) -> ExpectationEstimate:
-    arithmetic = _Arithmetic(precision, _rounding_key(key))
+    arithmetic = _Arithmetic(precision, key)
     sample_values = _character_samples(
         params, generators, encoders, masks, samples, arithmetic
     )

@@ -9,10 +9,12 @@ import numpy as np
 import pytest
 
 from iqp_cond._precision import (
+    _ELEMENT_FORMATS,
     PRECISIONS,
     Precision,
     _Arithmetic,
     _blocked_product,
+    _round,
     _stochastic_rounder,
     accumulate,
     precision,
@@ -327,3 +329,77 @@ def test_float32_values_at_the_bottom_of_the_range_round_without_nan(name):
     # The quantum of these values is a float32 subnormal, which the CPU flushes.
     x = jnp.array([2e-38, -1.5e-37, 3e-36], jnp.float32)
     np.testing.assert_allclose(np.asarray(quantize(x, name)), x, rtol=2.0**-7)
+
+
+@pytest.mark.parametrize("name", ["bf16", "fp8_e4m3", "mxfp8", "nvfp4"])
+def test_stochastic_rounding_is_unbiased_where_nearest_is_not(name):
+    keys = jax.random.split(jax.random.key(0), 4000)
+    x = jnp.asarray(np.random.default_rng(1).uniform(0.3, 0.85, 32))
+    nearest = quantize(x, name)
+    mean = jnp.mean(jax.vmap(lambda key: quantize(x, name, key=key))(keys), axis=0)
+    assert float(jnp.mean(jnp.abs(mean - x))) < 0.2 * float(
+        jnp.mean(jnp.abs(nearest - x))
+    )
+
+
+def test_stochastic_rounding_leaves_representable_and_amax_values_in_range():
+    keys = jax.random.split(jax.random.key(0), 20)
+    x = quantize(jnp.linspace(-3.0, 3.0, 25), "bf16")
+    for key in keys:
+        np.testing.assert_array_equal(quantize(x, "bf16", key=key), x)
+
+    e4m3 = _ELEMENT_FORMATS["fp8_e4m3"]
+    amax = jnp.full(4096, 460.8)
+    np.testing.assert_array_equal(_round(amax, e4m3), 448.0)
+    for key in keys:
+        np.testing.assert_array_equal(_round(amax, e4m3, key=key), 448.0)
+
+
+def test_stochastic_loss_is_reproducible_and_requires_key():
+    import dataclasses
+
+    import iqp_cond as ciqp
+    from iqp_cond.estimator import estimate_pauli_z
+    from iqp_cond.loss import mmd
+
+    model = ciqp.ConditionalModel(
+        ciqp.Ansatz.complete(4),
+        ciqp.AngleEncoder(np.zeros((1, 1, 4)), axes=("YYYY",)),
+    )
+    params = np.random.default_rng(2).normal(0.0, 0.3, model.generators.shape[0])
+    targets = np.random.default_rng(3).integers(0, 2, size=(1, 64, 4)).astype(float)
+    stochastic = ciqp.precision(statistics="fp8_e4m3", rounding="stochastic")
+    assert ciqp.precision(statistics="fp8_e4m3").rounding == "nearest"
+    with pytest.raises(ValueError, match="rounding"):
+        ciqp.precision(statistics="fp8_e4m3", rounding="up")
+
+    def eval_loss(recipe, key):
+        return mmd(
+            params,
+            model.generators,
+            model.encoder,
+            targets,
+            key,
+            sigmas=(1.0,),
+            n_observables=16,
+            n_samples=256,
+            precision=recipe,
+        ).loss
+
+    key = jax.random.key(5)
+    assert eval_loss(stochastic, key) == eval_loss(stochastic, key)
+    nearest = dataclasses.replace(stochastic, rounding="nearest")
+    values = {float(eval_loss(stochastic, jax.random.key(k))) for k in range(5)}
+    assert float(eval_loss(stochastic, key)) != float(eval_loss(nearest, key))
+    assert len(values) == 5
+
+    samples = model.encoder.sample(jax.random.key(0), 32)
+    with pytest.raises(ValueError, match="key"):
+        estimate_pauli_z(
+            params,
+            model.generators,
+            model.encoder,
+            np.eye(4)[:2],
+            samples=samples,
+            precision=stochastic,
+        )

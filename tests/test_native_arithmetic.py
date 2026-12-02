@@ -196,9 +196,14 @@ def test_a_nan_stays_nan_through_a_hardware_cast(name):
     assert jnp.isnan(_cast(x, name)[1])
 
 
-def test_a_nan_flip_makes_its_block_scaled_phases_nan():
-    from iqp_cond._precision import _scaled_product
-
-    flips = jnp.ones((3, 40), jnp.float32).at[1, 5].set(jnp.nan)
-    phases = _scaled_product(jnp.ones((2, 40), jnp.float32), flips, "nvfp4")
-    np.testing.assert_array_equal(np.isnan(phases), [[False, True, False]] * 2)
+def test_a_nan_parameter_makes_block_scaled_native_estimate_nan(data):
+    model = data["model"]
+    bad_params = jnp.asarray(data["params"]).at[0].set(jnp.nan)
+    recipe = precision(gemm_inputs="nvfp4", gemm_accumulate="fp32", arithmetic="native")
+    estimate = model.estimate_pauli_z(
+        bad_params,
+        data["masks"][:3],
+        samples=data["samples"],
+        precision=recipe,
+    )
+    assert bool(jnp.any(jnp.isnan(estimate.values)))

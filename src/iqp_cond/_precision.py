@@ -862,15 +862,12 @@ def _native_contraction(
 _ROUNDING_TAG = 0x5EED
 
 
-def _rounding_key(key: jax.Array | None) -> jax.Array | None:
-    return None if key is None else jax.random.fold_in(key, _ROUNDING_TAG)
-
-
 class _Arithmetic:
     """The operations of a training step in the formats of a ``Precision``.
 
-    Stochastic rounding needs ``key``; each rounding site draws its bits from
-    ``key`` folded with the site's position in the trace.
+    Stochastic rounding needs ``key``; ``key`` is folded with ``_ROUNDING_TAG``
+    so callers may pass their main random key directly without colliding with
+    sample or mask draws.  Each rounding site folds in its trace position.
     """
 
     def __init__(self, value: str | Precision, key: jax.Array | None = None) -> None:
@@ -880,7 +877,7 @@ class _Arithmetic:
                 "stochastic rounding needs a random key; pass one to the estimator "
                 "or the loss"
             )
-        self._key = key
+        self._key = None if key is None else jax.random.fold_in(key, _ROUNDING_TAG)
         self._sites = 0
         self._native = self.precision.arithmetic == "native"
 
