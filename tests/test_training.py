@@ -465,6 +465,34 @@ def test_sample_chunk_training_runs(
     assert result.best_step >= 0
 
 
+def test_observable_chunk_training_matches_unchunked_training(
+    model: ciqp.ConditionalModel,
+    targets: tuple[np.ndarray, np.ndarray],
+) -> None:
+    """Observable blocks leave a short fp64 fit unchanged."""
+    training, validation = targets
+
+    def fit(observable_chunk):
+        config = ciqp.TrainingConfig(
+            steps=10,
+            batch_size=8,
+            validation_interval=5,
+            sigmas=(1.0, 2.0),
+            n_observables=8,
+            n_reference_samples=32,
+            validation_n_observables=8,
+            validation_n_reference_samples=32,
+            observable_chunk=observable_chunk,
+        )
+        return ciqp.train(model, training, validation, seed=3, config=config)
+
+    chunked, monolithic = fit(3), fit(None)
+    assert np.allclose(chunked.final_params, monolithic.final_params, atol=1e-12)
+    assert np.allclose(
+        chunked.validation_losses, monolithic.validation_losses, atol=1e-12
+    )
+
+
 def test_training_config_validates_its_fields() -> None:
     with pytest.raises(ValueError, match="steps must be positive"):
         ciqp.TrainingConfig(steps=0)
@@ -482,6 +510,8 @@ def test_training_config_validates_its_fields() -> None:
         ciqp.TrainingConfig(n_reference_samples=1)
     with pytest.raises(ValueError, match="sample_chunk must be positive"):
         ciqp.TrainingConfig(sample_chunk=0)
+    with pytest.raises(ValueError, match="observable_chunk must be positive"):
+        ciqp.TrainingConfig(observable_chunk=0)
     with pytest.raises(ValueError, match="validation_interval must be positive"):
         ciqp.TrainingConfig(validation_interval=0)
     with pytest.raises(ValueError, match="unknown mask_refresh"):

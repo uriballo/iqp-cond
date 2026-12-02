@@ -189,12 +189,15 @@ def _mmd_entries(
     n_observables: int | None,
     n_samples: int,
     shared_samples: bool,
+    observable_chunk: int | None = None,
 ) -> tuple[_Entries, ...]:
     """Draw every parameter-independent input of :func:`mmd`, per bandwidth.
 
     Fresh masks use one key per (bandwidth, condition) entry; a bank supplies
     its own entries.  Reference samples come from one key per entry, or with
     ``shared_samples`` from one key per condition reused by every bandwidth.
+    ``observable_chunk`` computes the target moments that many observables at
+    a time, bounding the live ``(targets, observables)`` parities.
     """
     rows = _condition_rows(encoders)
     if isinstance(targets, TargetMoments):
@@ -265,9 +268,23 @@ def _mmd_entries(
             # Bank rows are in mask order, so the moments line up with them.
             means = targets.moments[bandwidth, :, : visible_masks.shape[1]]
             squares = means**2
-        else:
+        elif observable_chunk is None:
             means, squares = jax.vmap(target_moments)(targets[:, None], visible_masks)
             means, squares = means[:, 0], squares[:, 0]
+        else:
+
+            def moments(masks: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
+                means, squares = jax.vmap(target_moments)(
+                    targets[:, None], masks[:, None]
+                )
+                return means[:, 0, 0], squares[:, 0, 0]
+
+            means, squares = jax.lax.map(
+                moments,
+                jnp.swapaxes(visible_masks, 0, 1),
+                batch_size=observable_chunk,
+            )
+            means, squares = means.T, squares.T
         # Banks and moments may arrive as NumPy arrays (loaded from disk, say);
         # the entries are JAX arrays so every transformation can trace them.
         entries.append(
@@ -282,6 +299,37 @@ def _mmd_entries(
     return tuple(entries)
 
 
+def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
+    """Sum ``f(params, block)`` over blocks of ``chunk`` rows of the pytree ``xs``.
+
+    A scan runs the blocks one after another, and the checkpoint recomputes
+    each in the backward pass instead of keeping its intermediates, so memory
+    follows the block.  A final shorter block takes the remainder rows.
+    """
+    n_rows = jax.tree.leaves(xs)[0].shape[0]
+    if chunk is None or chunk >= n_rows:
+        return f(params, xs)
+    f = jax.checkpoint(f)
+    n_chunks = n_rows // chunk
+    total = f(params, jax.tree.map(lambda x: x[:chunk], xs))
+    if n_chunks > 1:
+        whole = jax.tree.map(
+            lambda x: x[chunk : n_chunks * chunk].reshape(
+                n_chunks - 1, chunk, *x.shape[1:]
+            ),
+            xs,
+        )
+
+        def add(carry, block):
+            return jax.tree.map(jnp.add, carry, f(params, block)), None
+
+        total, _ = jax.lax.scan(add, total, whole)
+    if n_chunks * chunk < n_rows:
+        rest = f(params, jax.tree.map(lambda x: x[n_chunks * chunk :], xs))
+        total = jax.tree.map(jnp.add, total, rest)
+    return total
+
+
 def _mmd_from_entries(
     params: jnp.ndarray,
     generators: jnp.ndarray,
@@ -290,6 +338,7 @@ def _mmd_from_entries(
     *,
     precision: str | Precision = "fp64",
     sample_chunk: int | None = None,
+    observable_chunk: int | None = None,
     rounding_key: jax.Array | None = None,
 ) -> ConditionalMMDResult:
     """Evaluate drawn entries at ``params``; only the phases depend on them.
@@ -298,6 +347,8 @@ def _mmd_from_entries(
     sample axis and accumulates the per-mask moments, bounding the live
     ``(samples, masks)`` buffers; both model and target terms use the unbiased
     finite-sample estimator, summed in the ``statistics`` format.
+    ``observable_chunk`` evaluates the masks in blocks and sums their weighted
+    terms; within each block the samples stream in ``sample_chunk`` slices.
     ``rounding_key`` supplies the bits of stochastic rounding.
     """
     arithmetic = _Arithmetic(precision, rounding_key)
@@ -307,69 +358,52 @@ def _mmd_from_entries(
 
     def condition_value(encoder: Encoder, entry: _Entries) -> jnp.ndarray:
         n_samples = entry.samples.shape[1]
-        chunk = n_samples if sample_chunk is None else min(sample_chunk, n_samples)
 
-        def chunk_sums(params, samples):
-            phases = _phase_differences(
-                params,
-                generators,
-                entry.masks,
-                samples,
-                arithmetic,
-            )
-            values = _ratio_sample_values(
-                encoder,
-                samples,
-                entry.masks,
-                phases,
-                arithmetic,
-            )[0]
-            return arithmetic.sum(values, axis=0), arithmetic.sum(
-                arithmetic.round(values**2, "statistics"), axis=0
-            )
+        def block_value(params, block):
+            masks, weights, target_means, target_squares = block
 
-        if chunk == n_samples:
-            sums, square_sums = chunk_sums(params, entry.samples)
-        else:
-            # A scan runs the chunks one after another, and the checkpoint
-            # recomputes each in the backward pass instead of keeping its
-            # (samples, generators) characters, so memory follows the chunk.
-            chunk_sums = jax.checkpoint(chunk_sums)
-            n_chunks = n_samples // chunk
-            sums, square_sums = chunk_sums(params, entry.samples[:, :chunk])
-            if n_chunks > 1:
-                whole = entry.samples[:, chunk : n_chunks * chunk]
-                whole = jnp.moveaxis(
-                    whole.reshape(whole.shape[0], n_chunks - 1, chunk, -1), 1, 0
+            def sample_sums(params, samples):
+                phases = _phase_differences(
+                    params,
+                    generators,
+                    masks,
+                    samples[None],
+                    arithmetic,
+                )
+                values = _ratio_sample_values(
+                    encoder,
+                    samples[None],
+                    masks,
+                    phases,
+                    arithmetic,
+                )[0]
+                return arithmetic.sum(values, axis=0), arithmetic.sum(
+                    arithmetic.round(values**2, "statistics"), axis=0
                 )
 
-                def add(carry, samples):
-                    chunk_sum, chunk_square_sum = chunk_sums(params, samples)
-                    return (
-                        (carry[0] + chunk_sum, carry[1] + chunk_square_sum),
-                        None,
-                    )
+            sums, square_sums = _chunked_sum(
+                sample_sums, params, entry.samples[0], sample_chunk
+            )
+            # Model and target terms are stored in the statistics format alike.
+            model_squares = arithmetic.round(
+                (sums**2 - square_sums) / (n_samples * (n_samples - 1)), "statistics"
+            )
+            model_means = arithmetic.round(sums / n_samples, "statistics")
+            target_means = arithmetic.round(target_means, "statistics")
+            target_squares = arithmetic.round(target_squares, "statistics")
+            dtype = arithmetic.dtype("statistics")
+            per_mask = arithmetic.round(
+                model_squares - 2.0 * model_means * target_means + target_squares,
+                "statistics",
+            )
+            return arithmetic.sum(per_mask * weights.astype(dtype), axis=0)
 
-                (sums, square_sums), _ = jax.lax.scan(add, (sums, square_sums), whole)
-            if n_chunks * chunk < n_samples:
-                chunk_sum, chunk_square_sum = chunk_sums(
-                    params, entry.samples[:, n_chunks * chunk :]
-                )
-                sums = sums + chunk_sum
-                square_sums = square_sums + chunk_square_sum
-        # Model and target terms are stored in the statistics format alike.
-        model_squares = arithmetic.round(
-            (sums**2 - square_sums) / (n_samples * (n_samples - 1)), "statistics"
+        return _chunked_sum(
+            block_value,
+            params,
+            (entry.masks, entry.weights, entry.target_means, entry.target_squares),
+            observable_chunk,
         )
-        model_means = arithmetic.round(sums / n_samples, "statistics")
-        target_means = arithmetic.round(entry.target_means, "statistics")
-        target_squares = arithmetic.round(entry.target_squares, "statistics")
-        dtype = arithmetic.dtype("statistics")
-        per_mask = arithmetic.round(
-            model_squares - 2.0 * model_means * target_means + target_squares,
-            "statistics",
-        )
-        return arithmetic.sum(per_mask * entry.weights.astype(dtype), axis=0)
 
     per_bandwidth_condition = jnp.stack(
         [jax.vmap(condition_value)(rows, entry) for entry in entries],
@@ -395,6 +429,7 @@ def mmd(
     shared_samples: bool = False,
     precision: str | Precision = "fp64",
     sample_chunk: int | None = None,
+    observable_chunk: int | None = None,
 ) -> ConditionalMMDResult:
     """Estimate the condition-balanced multiscale squared MMD.
 
@@ -418,6 +453,11 @@ def mmd(
     :data:`iqp_cond.PRECISIONS`; the parameters stay float64, and the loss
     comes back in float64 when the statistics are fp64 and in float32 otherwise.
     Stochastic rounding draws its bits from ``key``, apart from the samples.
+
+    ``sample_chunk`` and ``observable_chunk`` evaluate the reference samples
+    and the observables in blocks of that many, bounding the live
+    ``(samples, generators)``, ``(generators, observables)`` and
+    ``(samples, observables)`` buffers, forward and backward.
     """
     resolve_precision(precision)
     params = jnp.asarray(params, dtype=jnp.float64)
@@ -434,11 +474,15 @@ def mmd(
                 "targets must have shape (n_conditions, n_targets, n_visible)",
             )
         n_conditions, _, n_data_qubits = targets.shape
-    if sample_chunk is not None and sample_chunk < 1:
-        raise ValueError("sample_chunk must be positive")
-    if sample_chunk is not None and resolve_precision(precision).rounding != "nearest":
-        # The scan's chunks would draw the same stochastic-rounding bits.
-        raise ValueError("sample_chunk supports round-to-nearest only")
+    for name, chunk in (
+        ("sample_chunk", sample_chunk),
+        ("observable_chunk", observable_chunk),
+    ):
+        if chunk is not None and chunk < 1:
+            raise ValueError(f"{name} must be positive")
+        if chunk is not None and resolve_precision(precision).rounding != "nearest":
+            # The scan's chunks would draw the same stochastic-rounding bits.
+            raise ValueError(f"{name} supports round-to-nearest only")
     if bank is None:
         if not sigmas:
             raise ValueError(
@@ -478,6 +522,7 @@ def mmd(
         n_observables=n_observables,
         n_samples=n_samples,
         shared_samples=shared_samples,
+        observable_chunk=observable_chunk,
     )
     return _mmd_from_entries(
         params,
@@ -486,5 +531,6 @@ def mmd(
         entries,
         precision=precision,
         sample_chunk=sample_chunk,
+        observable_chunk=observable_chunk,
         rounding_key=_rounding_key(key),
     )

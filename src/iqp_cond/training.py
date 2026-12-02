@@ -93,6 +93,9 @@ class TrainingConfig:
     ``sample_chunk`` streams the Monte Carlo samples in slices, bounding the live
     ``(samples, observables, qubits)`` ratio tensor.  It is faster at large sample
     budgets and slightly slower for small ones, so it is off by default.
+    ``observable_chunk`` does the same over the observables, and also bounds
+    the target parities; with both set, each block of observables streams its
+    samples.  Both apply to the validation MMD as well.
     """
 
     steps: int = 2_000
@@ -108,6 +111,7 @@ class TrainingConfig:
     precision: str | Precision = "fp64"
     initial_loss_scale: float = 2.0**15
     sample_chunk: int | None = None
+    observable_chunk: int | None = None
     mask_refresh: MaskRefresh = STEP
 
     def resolved_sigmas(self, n_visible: int) -> tuple[float, ...]:
@@ -163,6 +167,8 @@ class TrainingConfig:
             raise ValueError("initial_loss_scale must be positive")
         if self.sample_chunk is not None and self.sample_chunk < 1:
             raise ValueError("sample_chunk must be positive")
+        if self.observable_chunk is not None and self.observable_chunk < 1:
+            raise ValueError("observable_chunk must be positive")
         if self.mask_refresh not in (STEP, CACHE):
             raise ValueError(
                 f"unknown mask_refresh: {self.mask_refresh!r}; "
@@ -398,6 +404,7 @@ def _make_training_steps(
                 shared_samples=True,
                 precision=config.precision,
                 sample_chunk=config.sample_chunk,
+                observable_chunk=config.observable_chunk,
             ).loss
 
         if bank is None:
@@ -454,6 +461,7 @@ def _make_training_steps(
                 shared_samples=True,
                 precision=config.precision,
                 sample_chunk=config.sample_chunk,
+                observable_chunk=config.observable_chunk,
             ).loss
 
         return jax.lax.switch(
@@ -571,6 +579,7 @@ def _make_validation(
         n_observables=None if moments else config.validation_n_observables,
         n_samples=config.validation_n_reference_samples,
         shared_samples=False,
+        observable_chunk=config.observable_chunk,
     )
 
     @jax.jit
@@ -585,6 +594,8 @@ def _make_validation(
             encoders,
             entries,
             precision=config.precision,
+            sample_chunk=config.sample_chunk,
+            observable_chunk=config.observable_chunk,
             # Fixed bits, like the fixed entries, keep validation comparable.
             rounding_key=_rounding_key(key),
         ).loss

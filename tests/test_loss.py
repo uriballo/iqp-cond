@@ -560,6 +560,47 @@ def test_sample_chunk_gradient_matches_the_monolithic_gradient(sample_chunk) -> 
     assert np.allclose(gradient(sample_chunk), gradient(None), rtol=1e-9, atol=1e-12)
 
 
+@pytest.mark.parametrize("sample_chunk", [None, 100])
+def test_observable_chunk_matches_the_monolithic_objective(sample_chunk) -> None:
+    """Observable blocks, with a remainder block, change only the summation order."""
+    rng = np.random.default_rng(64)
+    ansatz = ciqp.Ansatz.complete(4)
+    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 4)))
+    targets = rng.integers(0, 2, size=(2, 64, 4)).astype(np.float64)
+    params = rng.normal(0.0, 0.3, size=ansatz.n_parameters)
+    key = jax.random.PRNGKey(8)
+
+    def evaluate(current, observable_chunk, sample_chunk):
+        return mmd(
+            current,
+            ansatz.generators,
+            encoders,
+            targets,
+            key,
+            sigmas=SIGMAS,
+            n_observables=30,
+            n_samples=512,
+            sample_chunk=sample_chunk,
+            observable_chunk=observable_chunk,
+        )
+
+    chunked = evaluate(params, 8, sample_chunk)
+    monolithic = evaluate(params, None, None)
+    assert np.allclose(
+        np.asarray(chunked.per_bandwidth_condition),
+        np.asarray(monolithic.per_bandwidth_condition),
+        rtol=0.0,
+        atol=1e-12,
+    )
+    gradient = jax.grad(lambda current, *chunks: evaluate(current, *chunks).loss)
+    assert np.allclose(
+        gradient(params, 8, sample_chunk),
+        gradient(params, None, None),
+        rtol=0.0,
+        atol=1e-12,
+    )
+
+
 def test_sample_chunk_must_be_positive() -> None:
     rng = np.random.default_rng(62)
     ansatz = ciqp.Ansatz.complete(3)

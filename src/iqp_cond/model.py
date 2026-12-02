@@ -186,6 +186,7 @@ class ConditionalModel:
         shared_samples: bool = False,
         precision: str | Precision = "fp64",
         sample_chunk: int | None = None,
+        observable_chunk: int | None = None,
     ) -> ConditionalMMDResult:
         """Condition-balanced multiscale MMD against visible-width targets."""
         if targets.shape[-1] != self.visible:
@@ -206,6 +207,7 @@ class ConditionalModel:
             shared_samples=shared_samples,
             precision=precision,
             sample_chunk=sample_chunk,
+            observable_chunk=observable_chunk,
         )
 
     def sample(
