@@ -43,7 +43,7 @@ _ENUMERATED_QUBITS = 20
 def _drawn_constant(
     rows: np.ndarray, sigma, masks: np.ndarray, block: int = 4096
 ) -> float:
-    """``C`` from the rows' Gram matrix (pairs) and drawn ``masks`` (single observables).
+    """``C`` from the rows' Gram matrix (pairs) and drawn masks (single observables).
 
     Averaged over pairs of observables at their weights, ``Cov(chi_a, chi_b)^2``
     is the mean squared entry of the centred Gram matrix of the rows, so the
