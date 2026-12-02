@@ -302,7 +302,7 @@ def test_cached_cells_average_to_the_condition_objective(
         cells = [
             jax.value_and_grad(objective)(
                 params,
-                training_module._cell_bank(bank, bandwidth, condition),
+                bank.cell(bandwidth, condition),
             )
             for bandwidth in range(bank.n_bandwidths)
         ]
