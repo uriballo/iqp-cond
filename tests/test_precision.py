@@ -16,8 +16,7 @@ import pytest
 from fp64_golden import inputs
 
 import iqp_cond as ciqp
-from iqp_cond import PRECISIONS, Precision, precision
-from iqp_cond._precision import accumulate, quantize
+from iqp_cond import PRECISIONS, Precision, accumulate, precision, quantize
 from iqp_cond.estimator import estimate_pauli_z
 from iqp_cond.loss import mmd, prepare_mmd
 

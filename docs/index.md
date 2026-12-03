@@ -56,7 +56,7 @@ draws = model.sample(params, 100, seed=0)
 - [Operators and banks](operators.md): `iqp_cond.operators`, the Fourier-mask law, the mask sampler and compressed operator banks.
 - [Training](training.md): `iqp_cond.training`, `TrainingConfig`, `train` and `TrainingResult`.
 - [Guidelines](guidelines.md): `iqp_cond.guidelines`, the reference samples and observables of each training cell.
-- [Precision and number formats](precision.md): `Precision`, `precision`, `PRECISIONS`, `FORMATS`, and how the formats are emulated or run natively.
+- [Precision and number formats](precision.md): `Precision`, `precision`, `PRECISIONS`, `FORMATS`, `quantize`, `accumulate`, and how the formats are emulated or run natively.
 - [Exact simulation and verification](exact-and-verification.md): `iqp_cond.exact`, `iqp_cond.simulation` and `iqp_cond.verification`.
 - [GPU and performance notes](gpu-performance.md): native arithmetic on GPUs, block formats, gathered parities, layouts, chunking and memory.
 - [Changelog](changelog.md): what changed in recent releases.
@@ -69,7 +69,7 @@ The notebooks in [`examples/`](../examples) are complete runnable examples:
 
 ## API map
 
-- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `Encoder`, `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder` and `EncoderCheck`, `guideline` and `gram_constants`, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`.
+- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `Encoder`, `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder` and `EncoderCheck`, `guideline` and `gram_constants`, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, and the format emulation `quantize` and `accumulate`.
 - `iqp_cond.encoders`: the `Encoder` and `ExactEncoder` protocols, every built-in encoder, and `layered_amplitudes`. One module per family, `product` and `symmetric`, plus `base` with the contract and the condition helpers.
 - `iqp_cond.model`: `Ansatz`, `ConditionalModel`, `ancilla_support`, `pad_visible_masks`.
 - `iqp_cond.estimator`, `iqp_cond.loss`, `iqp_cond.operators`, `iqp_cond.training`, `iqp_cond.guidelines`, `iqp_cond.initialization`: the numerical building blocks.

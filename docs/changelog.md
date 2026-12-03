@@ -2,6 +2,7 @@
 
 ## 0.12.0
 
+- `quantize` and `accumulate`, the format emulation, are exported from `iqp_cond`.
 - Faster chunked steps, with the same outputs bit for bit: concrete generators of weight at most 8 build their parities by gathering their qubits instead of a matrix product, the loss builds the flip parities once per block of observables, and the chunks' checkpoints keep the phases, so the phase contraction runs once per step instead of three times (memory grows by the phases, samples times observables).
 - `target_moments` builds the target parities in a bf16 product accumulated in fp32, exact for binary inputs, instead of float64: the same moments bit for bit, about 5% off a Batch 2 step on the L40S (D-Wave and scale-free sizes).
 - Changed rounding on NVIDIA GPUs before Blackwell (L40S, H100): an nvfp4 `phase_gradient` under `arithmetic="native"` multiplies its values without the per-tensor scale, exact in bf16, in a bf16 product accumulated in fp32, the arithmetic of the native block-scaled product, instead of dividing by the tensor scale first and multiplying in float32. It runs on the tensor cores, matches the CPU's block-scaled product bit for bit, no longer warns, and its sums differ from 0.11.0's in the last bits of float32, so runs with it (Batch 2 on the L40S, say) do not repeat bit for bit.

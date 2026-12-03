@@ -4,7 +4,7 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 
-from ._precision import FORMATS, PRECISIONS, Precision, precision
+from ._precision import FORMATS, PRECISIONS, Precision, accumulate, precision, quantize
 from .encoders import (
     AngleEncoder,
     CollectivePhaseEncoder,
@@ -31,10 +31,12 @@ __all__ = [
     "SpinSymmetricEncoder",
     "TrainingConfig",
     "TwistedParityEncoder",
+    "accumulate",
     "check_encoder",
     "gram_constants",
     "guideline",
     "precision",
+    "quantize",
     "train",
 ]
 

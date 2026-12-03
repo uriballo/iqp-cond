@@ -1,6 +1,6 @@
 # Precision and number formats
 
-The estimator, the loss and the trainer default to `"fp64"`, the plain float64 computation. A `Precision` sets the number format of each operation of a training step instead. It is chosen per call, with the `precision=` argument of `estimate_pauli_z`, `mmd`, `prepare_mmd` and the model methods, or for a fit with `TrainingConfig(precision=...)`. Every `precision=` argument takes a `Precision` or the name of a preset in `PRECISIONS`. The code lives in the private module `iqp_cond._precision`; `Precision`, `precision`, `PRECISIONS` and `FORMATS` are exported from `iqp_cond`.
+The estimator, the loss and the trainer default to `"fp64"`, the plain float64 computation. A `Precision` sets the number format of each operation of a training step instead. It is chosen per call, with the `precision=` argument of `estimate_pauli_z`, `mmd`, `prepare_mmd` and the model methods, or for a fit with `TrainingConfig(precision=...)`. Every `precision=` argument takes a `Precision` or the name of a preset in `PRECISIONS`. The code lives in the private module `iqp_cond._precision`; `Precision`, `precision`, `PRECISIONS`, `FORMATS`, `quantize` and `accumulate` are exported from `iqp_cond`.
 
 The parameters, the optimizer state, reference sampling, mask draws and the target moments stay float64 under every precision, so all precisions see identical draws. Values come back in float64 when `statistics` is fp64 and in float32 otherwise.
 
@@ -82,7 +82,7 @@ The `statistics` sums keep their per-sample values and block partial sums of 32 
 
 ### `quantize(x, name, key=None, scaling="amax")` and `accumulate(x, name)`
 
-Two functions of `iqp_cond._precision` expose the emulation. `quantize` rounds `x` to the named format and returns it in its own dtype; with `key` the elements round stochastically, while scales always round to nearest, and `scaling` is as above. `accumulate` sums the last axis as hardware accumulating in the named element format would: blocks of 32 are summed exactly and rounded to the format, and the running sum is rounded after adding each block, following chunk-based accumulation (Wang et al., NeurIPS 2018). `resolve_precision(value)` returns a `Precision` unchanged or the named preset.
+Two functions of `iqp_cond` expose the emulation. `quantize` rounds `x` to the named format and returns it in its own dtype; with `key` the elements round stochastically, while scales always round to nearest, and `scaling` is as above. `accumulate` sums the last axis as hardware accumulating in the named element format would: blocks of 32 are summed exactly and rounded to the format, and the running sum is rounded after adding each block, following chunk-based accumulation (Wang et al., NeurIPS 2018). The private `iqp_cond._precision.resolve_precision(value)` returns a `Precision` unchanged or the named preset.
 
 ## Native arithmetic
 
