@@ -52,50 +52,41 @@ _CONDITION_SEED_OFFSET = 191_003
 class TrainingConfig:
     """Optimization and Monte Carlo settings.
 
-    Defaults: 2000 updates, batches of 256 per condition, initialization from
-    the pooled training data by the mean-covariance prescription, checkpoints
-    every 25 steps by validation MMD, and a width-aware bandwidth schedule.
+    Defaults: 2000 Adam updates with a cosine learning rate from
+    ``learning_rate`` to ``final_learning_rate``, batches of 256 per
+    condition, and checkpoints every 25 steps by validation MMD.
     ``sigmas=None`` resolves through :meth:`resolved_sigmas` to the mean-weight
     targets ``(2, n/4, 0.49 n)``; explicit ``sigmas`` are scalars or, for the
     anisotropic kernel, vectors of one bandwidth per visible qubit, all of one
-    shape.  ``n_reference_samples`` and ``n_observables``, the reference
-    samples and observables of an update, default to ``None``: :func:`train`
-    then sets them per (condition, bandwidth) cell by
-    :func:`iqp_cond.guideline`, reference samples equal to the condition's
-    training rows and observables from the data and the kernel.  An integer
-    applies to every cell instead, so either may be fixed alone.
-    ``validation_n_observables`` and ``validation_n_reference_samples``
-    default to 512 and 1000.
-    ``mask_refresh="cache"`` retains one mask bank per fit
-    instead of redrawing every step; both refresh modes select one
-    condition-bandwidth objective cell per update.  See :func:`train`.
+    shape.
 
-    ``n_observables`` and ``validation_n_observables`` give the number of
-    nonidentity observable draws per condition and bandwidth. Step refresh
-    uses direct fixed-width sampling; cache refresh uses compressed operator
-    banks of one width, so it needs an integer ``n_observables``.
-    The trainer selects one condition and one bandwidth uniformly before every
-    update.  Under the default per-step refresh the trainer samples directly
-    for that objective cell; cache refresh selects the matching slice from a
-    retained bank. In expectation both estimate the same condition-balanced
-    arithmetic-mean multiscale objective.
+    ``n_reference_samples`` and ``n_observables``, the reference samples and
+    nonidentity observables of an update, default to ``None``: :func:`train`
+    then sets them per (condition, bandwidth) cell by
+    :func:`iqp_cond.guideline`.  An integer applies to every cell instead, so
+    either may be fixed alone.  The validation MMD uses
+    ``validation_n_observables`` and ``validation_n_reference_samples``.
+
+    Every update selects one condition and one bandwidth uniformly.
+    ``mask_refresh="step"`` draws that cell's observables directly at every
+    update; ``"cache"`` selects the cell from one compressed bank retained for
+    the fit, so it needs an integer ``n_observables``.  Both estimate the same
+    condition-balanced multiscale objective.
 
     ``precision`` is a :class:`iqp_cond.Precision` or the name of a preset in
-    :data:`iqp_cond.PRECISIONS`, ``"fp64"`` by default.  It sets the format of
-    each operation of the loss; the parameters and the optimizer state stay
-    float64 under every precision.  When ``precision.loss_scaled`` (fp16 in
-    the uniform variant), the loss is scaled before differentiation, starting
-    from ``initial_loss_scale``: a non-finite gradient skips the update and
-    halves the scale, and the scale doubles after 2000 consecutive finite
-    updates.  The scale itself is the first cotangent the fp16 rounders see,
-    so it must start below fp16's largest value, 65504.
+    :data:`iqp_cond.PRECISIONS`, ``"fp64"`` by default; the parameters and the
+    optimizer state stay float64 under every precision.  When
+    ``precision.loss_scaled`` (fp16 in the uniform variant), the loss is
+    scaled before differentiation, starting from ``initial_loss_scale``: a
+    non-finite gradient skips the update and halves the scale, and the scale
+    doubles after 2000 consecutive finite updates.  The scale is the first
+    cotangent the fp16 rounders see, so it must start below 65504.
 
-    ``sample_chunk`` streams the Monte Carlo samples in slices, bounding the live
-    ``(samples, observables, qubits)`` ratio tensor.  It is faster at large sample
-    budgets and slightly slower for small ones, so it is off by default.
-    ``observable_chunk`` does the same over the observables, and also bounds
-    the target parities; with both set, each block of observables streams its
-    samples.  Both apply to the validation MMD as well.
+    ``sample_chunk`` and ``observable_chunk`` evaluate the reference samples
+    and the observables in blocks of that many, bounding memory; with both
+    set, each block of observables streams its samples.  Both apply to the
+    validation MMD as well.  They are off by default: chunks are faster at
+    large sample budgets and slightly slower at small ones.
     """
 
     steps: int = 2_000
@@ -235,19 +226,6 @@ def _condition_schedule(n_conditions: int, steps: int, seed: int) -> np.ndarray:
     return rng.integers(0, n_conditions, size=steps)
 
 
-def _validate_moment_targets(model: ConditionalModel, name: str, targets) -> None:
-    if targets.bank.n_conditions != model.encoder.n_conditions:
-        raise ValueError(
-            f"model covers {model.encoder.n_conditions} conditions but {name} "
-            f"have {targets.bank.n_conditions}",
-        )
-    if targets.bank.n_visible != model.visible:
-        raise ValueError(
-            f"model declares {model.visible} visible qubits but {name} "
-            f"have {targets.bank.n_visible}",
-        )
-
-
 def _validate_training_inputs(
     model: ConditionalModel,
     training_targets: np.ndarray | TargetMoments,
@@ -262,7 +240,16 @@ def _validate_training_inputs(
         for name, targets in sources:
             if not isinstance(targets, TargetMoments):
                 raise ValueError("training and validation targets must both be moments")
-            _validate_moment_targets(model, name, targets)
+            if targets.bank.n_conditions != model.encoder.n_conditions:
+                raise ValueError(
+                    f"model covers {model.encoder.n_conditions} conditions but "
+                    f"{name} have {targets.bank.n_conditions}",
+                )
+            if targets.bank.n_visible != model.visible:
+                raise ValueError(
+                    f"model declares {model.visible} visible qubits but {name} "
+                    f"have {targets.bank.n_visible}",
+                )
         check_condition_pytree(model.encoder)
         return
     if training_targets.ndim != 3:
@@ -585,24 +572,15 @@ def train(
 ) -> TrainingResult:
     """Train one shared conditional model with fixed validation randomness.
 
-    ``config.mask_refresh`` selects how the training observables are drawn.  Both
-    modes pick one condition and one bandwidth uniformly per update, so each
-    update is unbiased for the condition-balanced arithmetic-mean multiscale
-    MMD.  ``"step"``, the default, draws the cell's observables directly in JAX
-    before every compiled step.  ``"cache"`` draws one full compressed NumPy
-    bank and selects the corresponding cached cell for each update.
-
-    Each update uses its cell's reference samples and observables, from
-    :func:`iqp_cond.guideline` on the training targets unless
-    ``config.n_reference_samples`` or ``config.n_observables`` fixes them.
-
-    Without ``initial_params`` the parameters start from the mean-covariance
-    prescription applied to the pooled training conditions, with seeded noise on
-    ancilla-supported rows.  The bandwidth schedule comes from
-    ``config.resolved_sigmas(model.visible)``. By default, sampled validation
-    MMD selects checkpoints. ``selection_metric`` may supply a deterministic
-    scalar diagnostic such as exact TVD instead. Validation MMD is still
-    recorded at every checkpoint when an alternative selection metric is used.
+    Each update picks one condition and one bandwidth uniformly, so it is
+    unbiased for the condition-balanced multiscale MMD, and uses that cell's
+    reference samples and observables (see :class:`TrainingConfig`).  Without
+    ``initial_params`` the parameters start from
+    :func:`iqp_cond.initialization.parameters_from_data` on the pooled
+    training conditions, with seeded noise on ancilla-supported rows.  The
+    validation MMD, drawn once for the fit, selects checkpoints unless
+    ``selection_metric`` supplies another scalar score of the parameters,
+    such as an exact TVD; the validation MMD is recorded either way.
 
     Both target arguments may instead be :class:`iqp_cond.loss.TargetMoments`,
     which carry their own observables: cache refresh evaluates the training
