@@ -54,6 +54,16 @@ def _validate_binary(name: str, values: jnp.ndarray) -> None:
         raise ValueError(f"{name} must contain only zeros and ones")
 
 
+def _check_circuit(generators: jnp.ndarray, encoders: Encoder) -> None:
+    if generators.ndim != 2:
+        raise ValueError("generators must have shape (n_generators, n_qubits)")
+    if encoders.n_qubits != generators.shape[1]:
+        raise ValueError(
+            f"encoder acts on {encoders.n_qubits} qubits but generators "
+            f"cover {generators.shape[1]}",
+        )
+
+
 # Light generators gather their support's spins instead of a matmul over all qubits.
 _GATHER_MAX_WEIGHT = 8
 
@@ -136,23 +146,6 @@ def _trig(phases: jnp.ndarray, arithmetic: _Arithmetic, function) -> jnp.ndarray
     return arithmetic.round(function(phases), "cosines")
 
 
-def _sample_values(
-    ratios: jnp.ndarray,
-    phases: jnp.ndarray,
-    arithmetic: _Arithmetic,
-) -> jnp.ndarray:
-    # Re[R e^(i phi)] = Re R cos phi - Im R sin phi skips the complex exponential.
-    if jnp.iscomplexobj(ratios):
-        real = arithmetic.round(jnp.real(ratios), "ratios")
-        imaginary = arithmetic.round(jnp.imag(ratios), "ratios")
-        values = real * _trig(phases, arithmetic, jnp.cos) - imaginary * _trig(
-            phases, arithmetic, jnp.sin
-        )
-    else:
-        values = arithmetic.round(ratios, "ratios") * _trig(phases, arithmetic, jnp.cos)
-    return arithmetic.round(values, "statistics")
-
-
 def _ratio_sample_values(
     encoder: Encoder,
     samples: jnp.ndarray,
@@ -184,7 +177,17 @@ def _ratio_sample_values(
         )
         values = magnitudes * _trig(angles, arithmetic, jnp.cos)
         return arithmetic.round(values, "statistics")
-    return _sample_values(encoder.amplitude_ratios(samples, masks), phases, arithmetic)
+    ratios = encoder.amplitude_ratios(samples, masks)
+    # Re[R e^(i phi)] = Re R cos phi - Im R sin phi skips the complex exponential.
+    if jnp.iscomplexobj(ratios):
+        real = arithmetic.round(jnp.real(ratios), "ratios")
+        imaginary = arithmetic.round(jnp.imag(ratios), "ratios")
+        values = real * _trig(phases, arithmetic, jnp.cos) - imaginary * _trig(
+            phases, arithmetic, jnp.sin
+        )
+    else:
+        values = arithmetic.round(ratios, "ratios") * _trig(phases, arithmetic, jnp.cos)
+    return arithmetic.round(values, "statistics")
 
 
 def _character_samples(
@@ -232,8 +235,7 @@ def estimate_pauli_z(
         sample_count = samples.shape[0] if samples.ndim == 2 else samples.shape[1]
         if int(n_samples) != sample_count:
             raise ValueError("n_samples must match the drawn samples")
-    if generators.ndim != 2:
-        raise ValueError("generators must have shape (n_generators, n_qubits)")
+    _check_circuit(generators, encoders)
     if params.shape != (generators.shape[0],):
         raise ValueError("params must have shape (n_generators,)")
     if masks.ndim == 1:
@@ -242,11 +244,6 @@ def estimate_pauli_z(
         raise ValueError("masks must have shape (n_masks, n_qubits)")
     if masks.shape[1] > generators.shape[1]:
         raise ValueError("masks cannot cover more qubits than the generators")
-    if encoders.n_qubits != generators.shape[1]:
-        raise ValueError(
-            f"encoder acts on {encoders.n_qubits} qubits but generators "
-            f"cover {generators.shape[1]}",
-        )
     if masks.shape[1] < encoders.n_qubits:
         masks = pad_visible_masks(masks, encoders.n_qubits - masks.shape[1])
     _validate_binary("generators", generators)

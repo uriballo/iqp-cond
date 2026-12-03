@@ -10,7 +10,12 @@ import jax.numpy as jnp
 from ._precision import Precision, _Arithmetic, resolve_precision
 from .encoders import Encoder
 from .encoders.base import check_condition_pytree, condition_rows
-from .estimator import _character_samples, _flip_parities, _generator_supports
+from .estimator import (
+    _character_samples,
+    _check_circuit,
+    _flip_parities,
+    _generator_supports,
+)
 from .operators import OperatorBank, sample_nonidentity_masks_jax
 
 __all__ = [
@@ -28,6 +33,7 @@ _UNSET = object()
 _SAVE_PHASES = jax.checkpoint_policies.save_only_these_names("phases")
 
 
+@jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class ConditionalMMDResult:
     """Conditional MMD estimate with condition- and bandwidth-level diagnostics."""
@@ -35,13 +41,6 @@ class ConditionalMMDResult:
     loss: jnp.ndarray
     per_condition: jnp.ndarray
     per_bandwidth_condition: jnp.ndarray
-
-
-jax.tree_util.register_dataclass(
-    ConditionalMMDResult,
-    data_fields=["loss", "per_condition", "per_bandwidth_condition"],
-    meta_fields=[],
-)
 
 
 def hamming_rbf(x: jnp.ndarray, y: jnp.ndarray, sigma: float) -> jnp.ndarray:
@@ -89,6 +88,7 @@ class TargetMoments:
             )
 
 
+@jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class _Entries:
     masks: jnp.ndarray
@@ -96,19 +96,6 @@ class _Entries:
     samples: jnp.ndarray
     target_means: jnp.ndarray
     target_squares: jnp.ndarray
-
-
-jax.tree_util.register_dataclass(
-    _Entries,
-    data_fields=[
-        "masks",
-        "weights",
-        "samples",
-        "target_means",
-        "target_squares",
-    ],
-    meta_fields=[],
-)
 
 
 def _mmd_entries(
@@ -424,13 +411,7 @@ def prepare_mmd(
             raise ValueError("n_observables must be positive")
     elif sigmas is not None or n_observables is not None:
         raise ValueError("sigmas and n_observables belong to the key mask source only")
-    if generators.ndim != 2:
-        raise ValueError("generators must have shape (n_generators, n_qubits)")
-    if encoders.n_qubits != generators.shape[1]:
-        raise ValueError(
-            f"encoder acts on {encoders.n_qubits} qubits but generators "
-            f"cover {generators.shape[1]}",
-        )
+    _check_circuit(generators, encoders)
     if encoders.n_conditions != n_conditions:
         raise ValueError(
             f"encoder covers {encoders.n_conditions} conditions but targets "
