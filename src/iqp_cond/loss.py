@@ -5,24 +5,9 @@ expansion, so the squared MMD is a weighted sum over Fourier masks whose
 probability under each bandwidth is Bernoulli with
 ``p = (1 - exp(-1/(2 sigma^2))) / 2``.  The loss averages over conditions and
 bandwidths and uses the unbiased ``(B-1)`` normalization for both target and
-model moments.  The remaining inputs are sampled observables, sampled
-bitstrings, and amplitude ratios, all classically computable by the encoder.
-
-:func:`mmd` is the single objective; its observables come from exactly one of
-two sources, which differ in cost and statistics, not in target:
-
-``key``
-    Draw nonidentity observables afresh, one draw per condition and bandwidth.
-    This path has no host loop, but it does not compress duplicates either, so
-    at equal draw budgets it evaluates more mask columns.
-``bank``
-    Evaluate a prebuilt compressed
-    :class:`~iqp_cond.operators.OperatorBank` with duplicates collapsed to
-    multiplicities.
-
-Both sources skip the identity mask exactly.  It contributes zero to the kernel
-MMD, so spending draws on it only adds variance.  See
-:mod:`iqp_cond.operators` for the mask law, samplers, and banks.
+model moments.  The identity mask contributes zero, so neither mask source
+(fresh draws or an :class:`~iqp_cond.operators.OperatorBank`) spends draws on
+it.
 """
 
 from __future__ import annotations

@@ -1,18 +1,11 @@
 """Fourier-mask law, JAX sampler, and compressed operator banks.
 
-The Hamming-RBF kernel has a product character expansion, so its squared MMD is
-a weighted sum over Pauli masks whose law under bandwidth ``sigma`` is Bernoulli
-with ``p = (1 - exp(-1/(2 sigma^2))) / 2``.
-
-Mask draws exclude the identity mask.  The identity contributes exactly zero to
-the kernel MMD, so spending budget on it only adds variance.  The sampler folds
-the remaining mass ``1 - (1 - p)**n`` into the returned weights, and
-:func:`operator_bank` collapses duplicates into empirical multiplicities.
-
-A bandwidth is a scalar ``sigma`` (the isotropic kernel) or a length-``n``
-vector of per-qubit bandwidths, the anisotropic product kernel
-``exp(-sum_i [x_i != y_i] / (2 sigma_i^2))``: mask bit ``i`` is then set with
-its own probability ``p_i``.
+Under bandwidth ``sigma`` the Hamming-RBF kernel's masks set each bit with
+probability ``p = (1 - exp(-1/(2 sigma^2))) / 2``; a length-``n`` vector of
+bandwidths gives the anisotropic kernel
+``exp(-sum_i [x_i != y_i] / (2 sigma_i^2))``, with bit ``i`` set with its own
+``p_i``.  Draws exclude the identity mask, which contributes nothing to the
+MMD, and fold the remaining mass into the weights.
 """
 
 from __future__ import annotations

@@ -1,23 +1,14 @@
 """Sampling the conditional model through PennyLane backends.
 
-The trainer does not use this module.  It calls the encoder's sampling and
-amplitude-ratio interface directly.  Sampling a trained model is instead a
-statevector or hardware operation, so this module compiles the model into a
-PennyLane circuit and runs it on a device chosen by the caller::
-
-    import pennylane as qml
+Training never uses this module.  It compiles the model into a circuit (the
+encoder preparation, a Hadamard layer, the shared diagonal as
+``MultiRZ(-2 theta_j)`` per nonzero generator, a second Hadamard layer, and a
+measurement of the visible wires), so the same model runs on a simulator or on
+hardware::
 
     from iqp_cond.simulation import build_qnode
 
-    draws = model.sample(params, 1024, seed=0)
-    device = qml.device("default.qubit", wires=model.n_qubits)
-    qnode = build_qnode(model, params, 0, device=device, shots=1024)
-
-The circuit is the encoder preparation, a Hadamard layer, the shared diagonal
-as ``MultiRZ(-2 theta_j)`` per nonzero generator, a second Hadamard layer, and
-measurement of the visible wires.  Encoders declare their preparation as a
-PennyLane circuit callable (:meth:`~iqp_cond.encoders.Encoder.preparation`), so
-the same definition runs on a classical simulator or on hardware.
+    qnode = build_qnode(model, params, 0, device="default.qubit", shots=1024)
 """
 
 from __future__ import annotations

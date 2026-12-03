@@ -1,23 +1,9 @@
 """Reference samples and observables per training cell, from data and kernel.
 
-Each update draws one (condition, bandwidth) cell, and the guideline sets the
-two Monte Carlo sizes of that cell's update:
-
-reference samples
-    ``S = N``, the number of training rows of the condition.  The model side
-    of the loss is then resolved as finely as the data side.
-observables
-    ``R = ceil(C)``, at least 2, with ``C`` the Gram constant,
-    ``C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]``.  Here
-    ``a`` and ``b`` are independent draws from the kernel's law over the masks
-    of the observables ``Z_a``, ``chi_a(x) = (-1)^(a.x)``, and the variances
-    and covariances are over the training rows.  ``C / R`` is the expected
-    relative squared Frobenius error of the data's centred kernel Gram matrix
-    rebuilt from ``R`` observables, so ``R = C`` rebuilds it to a relative
-    error of one.
-
-``C`` is computed per cell, on the condition's rows and under the bandwidth's
-mask law, the law the trainer draws that cell's observables from.
+Each update draws one (condition, bandwidth) cell; :func:`guideline` sets its
+reference samples to ``S = N``, the condition's training rows, and its
+observables to ``R = ceil(C)``, at least 2, with ``C`` the Gram constant of
+:func:`gram_constants`.
 """
 
 from __future__ import annotations
@@ -118,6 +104,12 @@ def gram_constants(
     seed: int = 0,
 ) -> np.ndarray:
     """Return the Gram constant ``C`` for every (condition, bandwidth) cell.
+
+    ``C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]``, with ``a``
+    and ``b`` independent masks from the bandwidth's law,
+    ``chi_a(x) = (-1)^(a.x)``, and the moments over the condition's training
+    rows.  ``C / R`` is the expected relative squared Frobenius error of the
+    rows' centred kernel Gram matrix rebuilt from ``R`` observables.
 
     ``training_targets`` are the raw rows :func:`iqp_cond.train` takes,
     ``(conditions, examples, visible qubits)``, and ``sigmas`` the bandwidths,

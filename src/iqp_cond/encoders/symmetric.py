@@ -1,34 +1,19 @@
 """Entangled encoders whose amplitudes depend only on Hamming weights.
 
-Each encoder treats some qubits identically.  For the parity encoders these are
-the leaves ``0, ..., n - 2``, and the last qubit is a distinguished root.  The
-collective phase and spin-symmetric encoders treat every qubit identically.
-The post-Hadamard amplitudes ``psi_c(z)`` then depend only on the leaf Hamming
-weight and the root bit, so sampling and ratio queries reduce to a table with
-one entry per weight shell, even though the states are entangled.
+The parity encoders treat the leaves ``0, ..., n - 2`` identically and the
+last qubit as a root; the collective phase and spin-symmetric encoders treat
+every qubit identically.  The post-Hadamard amplitudes then depend only on
+the leaf weight and the root bit, so sampling and ratio queries reduce to a
+table with one entry per weight shell, even though the states are entangled.
 
-:class:`ParityEncoder`
-    ``RX(t)`` on every leaf followed by a CNOT from each leaf to the root.
-    It has closed-form amplitudes, so it scales to thousands of qubits.
-:class:`TwistedParityEncoder`
-    A one-axis twist and a collective turn on the leaves, followed by the
-    parity encoder's leaf--root couplings.
-:class:`CollectivePhaseEncoder`
-    Linear and quadratic phases in the collective spin ``J_z`` applied to the
-    uniform superposition.
-:class:`SpinSymmetricEncoder`
-    The input ``(|0...0> + |1...1>)/sqrt(2)`` of IQPopt's ``spin_sym``, for an
-    unconditional model.
-
-The shell-table encoders find their reference amplitudes with a Krawtchouk
-transform.  That transform is an alternating sum whose absolute rounding error
-is near machine precision.  Shells with appreciable probability stay accurate,
-and so do ratio queries at sampled strings.  Beyond about 24 qubits, however,
-shells with negligible probability lose their relative accuracy, so
+The shell tables come from a Krawtchouk transform, an alternating sum with
+absolute rounding error near machine precision: shells with appreciable
+probability, and ratio queries at sampled strings, stay accurate, but beyond
+about 24 qubits negligible shells lose their relative accuracy, so
 :meth:`post_hadamard_amplitudes` is exact only on small registers.
-Construction checks normalisation and raises :class:`FloatingPointError` if it
-fails.  All four encoders store qubit ``q`` as bit ``q`` of a little-endian
-index and on PennyLane wire ``q``, like :class:`~iqp_cond.AngleEncoder`.
+Construction raises :class:`FloatingPointError` if a table is not
+normalised.  Qubit ``q`` is bit ``q`` of a little-endian index and PennyLane
+wire ``q``, as in :class:`~iqp_cond.AngleEncoder`.
 """
 
 from __future__ import annotations

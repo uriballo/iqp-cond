@@ -1,14 +1,9 @@
 """Training loop for shared conditional IQP models.
 
-The model uses one parameter vector for every condition; only the encoder state
-changes with the condition.  Every update selects one condition and one
-bandwidth uniformly, so the expected loss and gradient of that update equal the
-condition-balanced multiscale objective.  The trainer selects checkpoints on a
-held-out validation split by the full objective.
-
-Step refresh draws the selected cell's observables directly in JAX; cache
-refresh selects that cell from one full bank retained for the fit.  Validation
-uses fixed randomness so checkpoint scores stay comparable.
+One parameter vector serves every condition.  Every update selects one
+condition and one bandwidth uniformly, so its expected loss and gradient are
+those of the condition-balanced multiscale objective, and checkpoints are
+selected on a held-out validation split with fixed randomness.
 """
 
 from __future__ import annotations
