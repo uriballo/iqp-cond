@@ -18,7 +18,7 @@ two sources, which differ in cost and statistics, not in target:
 ``bank``
     Evaluate a prebuilt compressed
     :class:`~iqp_cond.operators.OperatorBank` with duplicates collapsed to
-    multiplicities.  The regression fixtures pin this evaluation path.
+    multiplicities.
 
 Both sources skip the identity mask exactly.  It contributes zero to the kernel
 MMD, so spending draws on it only adds variance.  See
@@ -31,7 +31,6 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from ._precision import Precision, _Arithmetic, resolve_precision
 from .encoders import Encoder
@@ -104,39 +103,6 @@ def target_moments(
     sums = jnp.sum(target_characters, axis=1)
     unbiased_squares = (sums**2 - n_targets) / (n_targets * (n_targets - 1))
     return means, unbiased_squares
-
-
-def _validate_loss_inputs(
-    generators: jnp.ndarray,
-    n_conditions: int,
-    n_data_qubits: int,
-    encoders: Encoder,
-    n_samples: int,
-) -> None:
-    """Validate the shapes shared by every target source.
-
-    The checks read only static shapes, so they stay valid while the trainer
-    traces ``mmd`` under ``jax.jit``.  The messages mirror the checked
-    estimator's.
-    """
-    if generators.ndim != 2:
-        raise ValueError("generators must have shape (n_generators, n_qubits)")
-    if encoders.n_qubits != generators.shape[1]:
-        raise ValueError(
-            f"encoder acts on {encoders.n_qubits} qubits but generators "
-            f"cover {generators.shape[1]}",
-        )
-    if encoders.n_conditions != n_conditions:
-        raise ValueError(
-            f"encoder covers {encoders.n_conditions} conditions but targets "
-            f"have {n_conditions}",
-        )
-    if encoders.n_qubits < n_data_qubits:
-        raise ValueError(
-            "encoder qubit count cannot be smaller than the target width",
-        )
-    if n_samples < 2:
-        raise ValueError("n_samples must be at least two")
 
 
 @jax.tree_util.register_dataclass
@@ -550,13 +516,22 @@ def prepare_mmd(
             raise ValueError("n_observables must be positive")
     elif sigmas is not None or n_observables is not None:
         raise ValueError("sigmas and n_observables belong to the key mask source only")
-    _validate_loss_inputs(
-        generators,
-        n_conditions,
-        n_data_qubits,
-        encoders,
-        n_samples,
-    )
+    if generators.ndim != 2:
+        raise ValueError("generators must have shape (n_generators, n_qubits)")
+    if encoders.n_qubits != generators.shape[1]:
+        raise ValueError(
+            f"encoder acts on {encoders.n_qubits} qubits but generators "
+            f"cover {generators.shape[1]}",
+        )
+    if encoders.n_conditions != n_conditions:
+        raise ValueError(
+            f"encoder covers {encoders.n_conditions} conditions but targets "
+            f"have {n_conditions}",
+        )
+    if encoders.n_qubits < n_data_qubits:
+        raise ValueError("encoder qubit count cannot be smaller than the target width")
+    if n_samples < 2:
+        raise ValueError("n_samples must be at least two")
     check_condition_pytree(encoders)
     if bank is not None:
         if bank.n_conditions != n_conditions:
@@ -636,9 +611,6 @@ def mmd(
     ``(samples, generators)``, ``(generators, observables)`` and
     ``(samples, observables)`` buffers, forward and backward.
     """
-    params = jnp.asarray(params, dtype=jnp.float64)
-    if np.ndim(generators) == 2 and params.shape != (np.shape(generators)[0],):
-        raise ValueError("params must have shape (n_generators,)")
     prepared = prepare_mmd(
         generators,
         encoders,
