@@ -2,7 +2,7 @@
 
 ## Generators and the diagonal
 
-A generator row `g_j` is a binary mask over the register. The shared diagonal unitary is `D(z) = exp(i sum_j theta_j (-1)^{g_j . z})`, and the model output for condition `c` is `q_theta(x | c) = |<x| H^n D H^n |phi(c)>|^2`. Training uses the classically computable [estimator](estimator.md); [`iqp_cond.simulation`](exact-and-verification.md#pennylane-circuits) compiles the same model into a circuit for a simulator or a device.
+A generator row `g_j` is a binary mask over the register. The shared diagonal unitary is `D(z) = exp(i sum_j theta_j (-1)^{g_j . z})`, and the model output for condition `c` is `q_theta(x | c) = |<x| H^n D H^n |phi(c)>|^2`. Training uses the classically computable [estimator](estimator.md); [`iqp_cond.simulation`](exact-and-verification.md#pennylane-circuits-iqp_condsimulation) compiles the same model into a circuit for a simulator or a device.
 
 ## `iqp_cond.model`
 
