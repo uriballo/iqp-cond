@@ -7,12 +7,12 @@ import dataclasses
 import math
 import warnings
 
+import exact_mmd
 import jax
 import numpy as np
 import pytest
 
 import iqp_cond as ciqp
-from iqp_cond.guidelines import _drawn_constant, _exact_constant
 from iqp_cond.loss import mmd
 from iqp_cond.operators import mmd_operator_probability, sample_nonidentity_masks_jax
 from iqp_cond.training import _bandwidth_schedule, _batch_schedule, _condition_schedule
@@ -25,36 +25,13 @@ def correlated_rows(rng: np.random.Generator, n_rows: int, n_qubits: int) -> np.
     return rows
 
 
-def sampled(rows: np.ndarray, sigma, n_masks: int, seed: int) -> float:
-    masks = sample_nonidentity_masks_jax(
-        jax.random.PRNGKey(seed), n_masks, rows.shape[1], sigma
-    )[0]
-    return _drawn_constant(rows, sigma, np.asarray(masks), block=64)
-
-
 @pytest.mark.parametrize("sigma", [0.9, 1.6, (0.7, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0)])
-def test_drawn_constant_approaches_the_enumeration(sigma) -> None:
-    """One draw of 512 lands within 2%: only the bounded single average is sampled."""
+def test_constants_follow_their_definition(sigma) -> None:
+    """Up to 20 qubits every observable is enumerated, so ``C`` is exact."""
     rows = correlated_rows(np.random.default_rng(0), 500, 8)
-    assert sampled(rows, sigma, 512, 0) == pytest.approx(
-        _exact_constant(rows, sigma), rel=0.02
+    assert ciqp.gram_constants(rows[None], (sigma,))[0, 0] == pytest.approx(
+        exact_mmd.gram_constant(rows, sigma), rel=1e-10
     )
-
-
-def test_uniform_variances_give_the_participation_ratio() -> None:
-    """Every parity of the uniform rows has variance one and no covariance.
-
-    The centred Gram matrix then has the mask weights as its eigenvalues, so
-    ``C + 1`` is their participation ratio ``1 / sum w^2``.
-    """
-    n, sigma = 4, 0.8
-    rows = np.array(list(np.ndindex((2,) * n)), dtype=np.float64)
-    p = float(mmd_operator_probability(sigma))
-    weight = np.array([p**k * (1 - p) ** (n - k) for k in rows.sum(1)])[1:]
-    expected = 1.0 / np.sum((weight / weight.sum()) ** 2) - 1.0
-    assert _exact_constant(rows, sigma) == pytest.approx(expected, rel=1e-10)
-    estimate = np.mean([sampled(rows, sigma, 512, seed) for seed in range(8)])
-    assert estimate == pytest.approx(expected, rel=0.03)
 
 
 def test_constant_over_observables_is_the_relative_gram_error() -> None:
@@ -80,14 +57,15 @@ def test_constant_over_observables_is_the_relative_gram_error() -> None:
 
 
 def test_wide_registers_sample_the_observables() -> None:
-    """Above 20 qubits the observables are drawn; free bits on five qubits only."""
+    """Above 20 qubits the observables are drawn, reproducibly in the seed; with
+    five free bits on 21 qubits the definition is still enumerable."""
     rng = np.random.default_rng(2)
     rows = np.zeros((400, 21))
     rows[:, :5] = correlated_rows(rng, 400, 5)
-    sigma = 2.0
-    constant = ciqp.gram_constants(rows[None], (sigma,), seed=4)[0, 0]
-    assert constant == pytest.approx(_exact_constant(rows, sigma), rel=0.05)
-    assert ciqp.gram_constants(rows[None], (sigma,), seed=4)[0, 0] == constant
+    constant = ciqp.gram_constants(rows[None], (2.0,), seed=4)[0, 0]
+    expected = exact_mmd.gram_constant(rows[:, :5], 2.0, n_constant_columns=16)
+    assert constant == pytest.approx(expected, rel=0.05)
+    assert ciqp.gram_constants(rows[None], (2.0,), seed=4)[0, 0] == constant
 
 
 def conditional_rows(n_rows: int, n_qubits: int) -> np.ndarray:
@@ -102,29 +80,21 @@ def conditional_rows(n_rows: int, n_qubits: int) -> np.ndarray:
 
 
 def test_guideline_sets_reference_samples_and_observables_per_cell() -> None:
+    """``S = N`` and ``R = ceil(C)``, at least 2, per (condition, bandwidth)."""
     training = conditional_rows(64, 5)
     config = ciqp.TrainingConfig(sigmas=(1.0, 2.5))
-    constants = ciqp.gram_constants(training, config.sigmas)
-    for condition in range(2):
-        assert np.array_equal(
-            constants[condition],
-            ciqp.gram_constants(training[condition][None], config.sigmas)[0],
-        )
-
+    constants = np.array(
+        [[exact_mmd.gram_constant(rows, s) for s in config.sigmas] for rows in training]
+    )
     reference_samples, observables = ciqp.guideline(training, config)
     assert np.array_equal(reference_samples, np.full((2, 2), 64))
     assert np.array_equal(observables, np.maximum(2, np.ceil(constants)))
     assert len(np.unique(observables)) > 1
 
-    reference_samples, observables = ciqp.guideline(
-        training, dataclasses.replace(config, n_observables=7)
-    )
-    assert np.array_equal(reference_samples, np.full((2, 2), 64))
-    assert np.array_equal(observables, np.full((2, 2), 7))
-    reference_samples, _ = ciqp.guideline(
-        training, dataclasses.replace(config, n_reference_samples=5)
-    )
+    fixed = dataclasses.replace(config, n_observables=7, n_reference_samples=5)
+    reference_samples, observables = ciqp.guideline(training, fixed)
     assert np.array_equal(reference_samples, np.full((2, 2), 5))
+    assert np.array_equal(observables, np.full((2, 2), 7))
 
 
 def test_guideline_warns_when_a_cell_sees_sampling_noise() -> None:
