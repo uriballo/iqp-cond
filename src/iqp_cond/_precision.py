@@ -207,15 +207,17 @@ class Precision:
                     f"block-scaled {name!r} applies only to gemm_inputs and "
                     f"phase_gradient, not {knob}"
                 )
-        if self.accumulation not in ("hardware", "blocked"):
-            raise ValueError(
-                f"accumulation must be 'hardware' or 'blocked', "
-                f"not {self.accumulation!r}"
-            )
-        if self.variant not in ("uniform", "split"):
-            raise ValueError(
-                f"variant must be 'uniform' or 'split', not {self.variant!r}"
-            )
+        for field, choices in (
+            ("accumulation", ("hardware", "blocked")),
+            ("variant", ("uniform", "split")),
+            ("scaling", ("amax", "pow2")),
+            ("arithmetic", ("emulated", "native")),
+        ):
+            value = getattr(self, field)
+            if value not in choices:
+                raise ValueError(
+                    f"{field} must be {choices[0]!r} or {choices[1]!r}, not {value!r}"
+                )
         if isinstance(self.rounding, str):
             if self.rounding not in ("nearest", "stochastic"):
                 raise ValueError(
@@ -237,12 +239,6 @@ class Precision:
                 raise ValueError(
                     f"rounding names {unrounded}, which do not round below fp32"
                 )
-        if self.scaling not in ("amax", "pow2"):
-            raise ValueError(f"scaling must be 'amax' or 'pow2', not {self.scaling!r}")
-        if self.arithmetic not in ("emulated", "native"):
-            raise ValueError(
-                f"arithmetic must be 'emulated' or 'native', not {self.arithmetic!r}"
-            )
         if self.arithmetic == "native":
             if self.rounding != "nearest":
                 raise ValueError(
