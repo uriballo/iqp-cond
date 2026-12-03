@@ -25,5 +25,18 @@ dist/
 # Disposable scratch work
 prototypes/
 
-/docs/
+/docs/*
+!/docs/changelog.md
+!/docs/encoders.md
+!/docs/estimator.md
+!/docs/exact-and-verification.md
+!/docs/gpu-performance.md
+!/docs/guidelines.md
+!/docs/index.md
+!/docs/loss.md
+!/docs/model.md
+!/docs/operators.md
+!/docs/precision.md
+!/docs/training.md
+!/docs/user-guide.md
 CONTEXT.md

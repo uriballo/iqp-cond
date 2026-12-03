@@ -31,7 +31,7 @@ build-backend = "hatchling.build"
 packages = ["src/iqp_cond"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/README.md", "/pyproject.toml", "/src", "/tests", "/examples"]
+include = ["/README.md", "/docs", "/pyproject.toml", "/src", "/tests", "/examples"]
 
 [dependency-groups]
 dev = [
