@@ -590,34 +590,6 @@ def _blocked_product(a: jnp.ndarray, b: jnp.ndarray, name: str) -> jnp.ndarray:
     return total
 
 
-@cache
-def _accumulating_gemm(name: str, variant: str):
-    """Phase contraction accumulating in ``name``, characters held constant.
-
-    The uniform variant also accumulates the parameter gradient, a sum over
-    samples, in ``name``; the split variant computes it in float32.
-    """
-
-    @jax.custom_vjp
-    def gemm(characters, flips):
-        return _blocked_product(characters, flips, name)
-
-    def forward(characters, flips):
-        return gemm(characters, flips), characters
-
-    def backward(characters, cotangent):
-        if variant == "split":
-            flips_cotangent = jnp.matmul(
-                cotangent.T, characters, precision=jax.lax.Precision.HIGHEST
-            )
-        else:
-            flips_cotangent = _blocked_product(cotangent.T, characters.T, name)
-        return jnp.zeros_like(characters), flips_cotangent
-
-    gemm.defvjp(forward, backward)
-    return gemm
-
-
 # Native arithmetic.  The hardware type of each format XLA can cast to; XLA
 # fails to compile fp6 casts (JAX 0.11.2) and tf32 has no storage type, so
 # those formats round in software.
@@ -953,17 +925,22 @@ class _Arithmetic:
         """Return ``characters @ flips.T`` with rounded inputs and accumulation."""
         if self._native:
             return self._native_gemm(characters, flips)
-        if any(getattr(self.precision, knob) is not None for knob in _BACKWARD_KNOBS):
-            return self._gemm_with_backward(characters, flips)
+        precision = self.precision
+        name = precision.gemm_accumulate
+        blocked = name not in ("fp64", "fp32") and precision.accumulation == "blocked"
+        with_backward = any(
+            getattr(precision, knob) is not None for knob in _BACKWARD_KNOBS
+        )
+        if blocked or with_backward:
+            return self._gemm_with_backward(characters, flips, blocked, with_backward)
         flips = self.round(flips, "gemm_inputs")
-        name = self.precision.gemm_accumulate
         if name == "fp64":
             return characters.astype(jnp.float64) @ flips.astype(jnp.float64).T
-        characters = characters.astype(jnp.float32)
-        flips = flips.astype(jnp.float32)
-        if name != "fp32" and self.precision.accumulation == "blocked":
-            return _accumulating_gemm(name, self.precision.variant)(characters, flips)
-        product = jnp.matmul(characters, flips.T, precision=jax.lax.Precision.HIGHEST)
+        product = jnp.matmul(
+            characters.astype(jnp.float32),
+            flips.astype(jnp.float32).T,
+            precision=jax.lax.Precision.HIGHEST,
+        )
         return product if name == "fp32" else self.round(product, "gemm_accumulate")
 
     def _native_gemm(self, characters: jnp.ndarray, flips: jnp.ndarray) -> jnp.ndarray:
@@ -993,19 +970,23 @@ class _Arithmetic:
         return self.round(product, "gemm_accumulate")
 
     def _gemm_with_backward(
-        self, characters: jnp.ndarray, flips: jnp.ndarray
+        self,
+        characters: jnp.ndarray,
+        flips: jnp.ndarray,
+        blocked: bool,
+        with_backward: bool,
     ) -> jnp.ndarray:
-        """:meth:`gemm` with the backward knobs' roundings in its backward pass.
+        """:meth:`gemm` through :func:`_contraction`, for the blocked accumulator
+        or the backward knobs' roundings.
 
         The forward roundings keep the variant's backward, so under the
-        uniform variant the knobs add to its roundings.
+        uniform variant the knobs add to its roundings, and the blocked
+        accumulator sums the uniform variant's gradient in its format too.
         """
         precision = self.precision
         dtype = self.dtype("gemm_accumulate")
         flips = self.round(flips, "gemm_inputs").astype(dtype)
         name = precision.gemm_accumulate
-        below_fp32 = name not in ("fp64", "fp32")
-        blocked = below_fp32 and precision.accumulation == "blocked"
         backward_accumulate = precision.backward_accumulate
         if backward_accumulate is None and blocked and precision.variant == "uniform":
             backward_accumulate = name
@@ -1016,13 +997,14 @@ class _Arithmetic:
             precision.accumulation,
             precision.scaling,
         )
-        product = contract(
-            characters.astype(dtype),
-            flips,
-            self._site_key("phase_gradient"),
-            self._site_key("backward_accumulate"),
-        )
-        if below_fp32 and not blocked:
+        keys = (None, None)
+        if with_backward:
+            keys = (
+                self._site_key("phase_gradient"),
+                self._site_key("backward_accumulate"),
+            )
+        product = contract(characters.astype(dtype), flips, *keys)
+        if name not in ("fp64", "fp32") and not blocked:
             return self.round(product, "gemm_accumulate")
         return product
 
