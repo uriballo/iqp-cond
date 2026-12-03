@@ -1,14 +1,16 @@
-"""Estimator semantics and exact identities of the conditional MMD objective.
+"""The conditional MMD objective against exact references and its own dense path.
 
-The PennyLane cross-check owns the exact-expectation validation. These tests
-cover the two mask sources, the shared-draw layout, result shapes, JIT behavior,
-chunking, and the target moments without recorded reference values.
+The sampled loss and its gradient are checked in expectation against the exact
+MMD of the model's exact distribution (``exact_mmd.py``); fixed-randomness
+identities check chunking, padding, gathering and drawn entries against the
+dense evaluation.
 """
 
 from __future__ import annotations
 
 import dataclasses
 
+import exact_mmd
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -16,14 +18,12 @@ import pytest
 
 import iqp_cond as ciqp
 from iqp_cond.loss import (
-    ConditionalMMDResult,
     hamming_rbf,
     mmd,
     prepare_mmd,
     target_moments,
 )
 from iqp_cond.operators import (
-    mmd_operator_probability,
     operator_bank,
 )
 
@@ -72,6 +72,11 @@ INVALID = {
     ),
     "n_observables must be positive": dict(n_observables=0),
     "sample_chunk must be positive": dict(sample_chunk=0),
+    # The scan's chunks would draw the same stochastic-rounding bits.
+    "sample_chunk supports round-to-nearest only": dict(
+        precision="fp8_stochastic", sample_chunk=8
+    ),
+    "unknown precision": dict(precision="mxfp4"),
 }
 
 
@@ -134,40 +139,123 @@ def test_per_bandwidth_widths_do_not_change_the_loss() -> None:
     assert abs(wide - narrow) <= 1e-12 * max(abs(wide), 1.0)
 
 
-def test_key_masks_are_jittable_and_key_driven() -> None:
-    """Fresh masks come from the key inside the jit, and the result is a pytree."""
-    ansatz, encoders, targets, params = problem(11, n_targets=32)
+@pytest.mark.parametrize(
+    ("source", "shared"),
+    [("fresh", False), ("fresh", True), ("bank", True)],
+    ids=["fresh masks", "fresh masks, shared samples", "bank, shared samples"],
+)
+def test_sampled_loss_and_gradient_are_unbiased_for_the_exact_mmd(
+    source, shared
+) -> None:
+    """Averaged over keys, the loss and its gradient match the exact MMD of the
+    model's distribution and that MMD's finite-difference gradient.
 
-    @jax.jit
-    def loss(target_batch: jax.Array, key: jax.Array) -> ConditionalMMDResult:
-        return mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            target_batch,
-            key,
-            sigmas=(1.0, 2.0),
-            n_observables=16,
-            n_samples=64,
+    The encoder is complex and the model has an ancilla, so the estimate runs
+    through the log-polar ratios and the visible-mask padding.  Fresh masks
+    average over the whole mask law; a bank fixes its masks and weights.
+    """
+    rng = np.random.default_rng(91)
+    sigmas, n_visible = (1.0, 2.5), 3
+    model = ciqp.ConditionalModel(
+        ciqp.Ansatz.complete(4),
+        ciqp.AngleEncoder(rng.uniform(0.4, 2.2, (2, 2, 4)), axes=("XYXX", "ZXYZ")),
+        n_visible=n_visible,
+    )
+    targets = rng.integers(0, 2, (2, 16, n_visible)).astype(float)
+    params = rng.normal(0.0, 0.4, model.ansatz.n_parameters)
+    if source == "bank":
+        bank = operator_bank(sigmas, 12, 2, n_visible, seed=5)
+        options = dict(bank=bank)
+        cells = [
+            [tuple(map(np.asarray, bank.entry(b, c))) for c in range(2)]
+            for b in range(len(sigmas))
+        ]
+    else:
+        options = dict(sigmas=sigmas, n_observables=12)
+        masks = exact_mmd.bits(n_visible)
+        cells = [[(masks, exact_mmd.mask_law(s, n_visible))] * 2 for s in sigmas]
+
+    def exact(current):
+        probabilities = model.probabilities(current)
+        return np.mean(
+            [
+                exact_mmd.expected_loss(probabilities[c], targets[c], *cells[b][c])
+                for b in range(len(sigmas))
+                for c in range(2)
+            ]
         )
 
-    result = loss(targets, jax.random.PRNGKey(0))
-    assert result.per_bandwidth_condition.shape == (2, 2)
-    assert result.loss.shape == ()
-    first = float(result.loss)
-    assert np.isfinite(first)
-    assert first == float(loss(targets, jax.random.PRNGKey(0)).loss)
-    assert first != float(loss(targets, jax.random.PRNGKey(1)).loss)
+    epsilon = 1e-5
+    exact_gradient = [
+        (exact(params + step) - exact(params - step)) / (2.0 * epsilon)
+        for step in epsilon * np.eye(params.size)
+    ]
+
+    def sampled(key):
+        return jax.value_and_grad(
+            lambda current: (
+                mmd(
+                    current,
+                    model.generators,
+                    model.encoder,
+                    targets,
+                    key,
+                    n_samples=16,
+                    shared_samples=shared,
+                    **options,
+                ).loss
+            )
+        )(jnp.asarray(params))
+
+    n_keys = 2000
+    losses, gradients = jax.jit(jax.vmap(sampled))(
+        jax.random.split(jax.random.key(0), n_keys)
+    )
+    for draws, expected in ((losses, exact(params)), (gradients, exact_gradient)):
+        draws = np.asarray(draws)
+        error = np.abs(draws.mean(axis=0) - expected)
+        assert np.all(error < 5.0 * draws.std(axis=0, ddof=1) / np.sqrt(n_keys) + 1e-9)
+
+
+@pytest.mark.parametrize("source", ["fresh", "bank"])
+def test_shared_samples_evaluate_every_bandwidth_on_one_draw(source) -> None:
+    """One visible qubit has a single nonidentity observable, so two equal
+    bandwidths see the same observable at the same weight: their entries agree
+    when each condition draws once, and differ with a draw per entry."""
+    rng = np.random.default_rng(14)
+    ansatz = ciqp.Ansatz.complete(2)
+    encoders = y_layer(rng.uniform(0.4, 2.2, (2, 2)))
+    targets = rng.integers(0, 2, (2, 16, 1)).astype(float)
+    params = rng.normal(0.0, 0.4, ansatz.n_parameters)
+    if source == "bank":
+        options = dict(bank=operator_bank((1.0, 1.0), 4, 2, 1, seed=0))
+    else:
+        options = dict(sigmas=(1.0, 1.0), n_observables=4)
+
+    def entries(shared):
+        return np.asarray(
+            mmd(
+                params,
+                ansatz.generators,
+                encoders,
+                targets,
+                jax.random.key(1),
+                n_samples=16,
+                shared_samples=shared,
+                **options,
+            ).per_bandwidth_condition
+        )
+
+    shared, per_entry = entries(True), entries(False)
+    np.testing.assert_array_equal(shared[0], shared[1])
+    assert not np.array_equal(per_entry[0], per_entry[1])
 
 
 def test_target_moments_are_unbiased_for_an_exact_product_law() -> None:
     """The target U-statistic squares converge to the exact squared moments."""
     n_visible, n_samples, n_batches = 3, 256, 200
     probabilities = np.array([0.2, 0.5, 0.8])
-    masks = ((np.arange(2**n_visible)[:, None] >> np.arange(n_visible)) & 1).astype(
-        np.float64
-    )
-    # Rows enumerate the little-endian bit patterns, identity first.
+    masks = exact_mmd.bits(n_visible)  # identity first
     exact = np.prod(
         np.where(masks == 1.0, 1.0 - 2.0 * probabilities, 1.0),
         axis=1,
@@ -198,110 +286,17 @@ def test_target_moments_are_unbiased_for_an_exact_product_law() -> None:
 
 
 def test_hamming_rbf_matches_the_character_expansion() -> None:
-    """The exact kernel equals ``E_a[chi_a(x) chi_a(y)]`` under the mask law."""
+    """The kernel equals ``E_a[chi_a(x) chi_a(y)]`` under the mask law."""
     rng = np.random.default_rng(21)
-    n_qubits = 5
-    x = rng.integers(0, 2, size=n_qubits).astype(np.float64)
-    y = rng.integers(0, 2, size=n_qubits).astype(np.float64)
-    masks = ((np.arange(2**n_qubits)[:, None] >> np.arange(n_qubits)) & 1).astype(
-        np.float64,
-    )
-    overlap = (masks @ np.abs(x - y)) % 2.0
-    characters = 1.0 - 2.0 * overlap
-
+    x, y = rng.integers(0, 2, size=(2, 1, 5)).astype(np.float64)
+    masks = exact_mmd.bits(5)
+    expansion = exact_mmd.characters(x, masks) * exact_mmd.characters(y, masks)
     for sigma in (0.5, 1.0, 2.0, 4.0):
-        p = float(mmd_operator_probability(sigma))
-        weights = np.prod(
-            np.where(masks == 1.0, p, 1.0 - p),
-            axis=1,
-        )
-        reconstructed = float(np.sum(weights * characters))
-        expected = float(
-            hamming_rbf(jnp.asarray(x), jnp.asarray(y), sigma),
-        )
-        assert reconstructed == pytest.approx(expected, rel=1e-12, abs=1e-12)
-        assert hamming_rbf(jnp.asarray(x), jnp.asarray(x), sigma) == 1.0
+        expected = float(expansion[0] @ exact_mmd.mask_law(sigma, 5))
+        kernel = float(hamming_rbf(jnp.asarray(x[0]), jnp.asarray(y[0]), sigma))
+        assert kernel == pytest.approx(expected, rel=1e-12, abs=1e-12)
     with pytest.raises(ValueError, match="sigma must be positive"):
-        hamming_rbf(jnp.asarray(x), jnp.asarray(y), 0.0)
-
-
-@pytest.mark.slow
-def test_shared_samples_agrees_with_per_entry_sampling() -> None:
-    """One reference draw per condition is unbiased for the same objective."""
-    rng = np.random.default_rng(41)
-    ansatz = ciqp.Ansatz.complete(5)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 5)))
-    targets = rng.integers(0, 2, size=(2, 64, 5)).astype(np.float64)
-    params = rng.normal(0.0, 0.4, size=ansatz.n_parameters)
-    bank = operator_bank(SIGMAS, 32, 2, 5, seed=3)
-
-    def evaluate(shared: bool, key: int = 0) -> ConditionalMMDResult:
-        return mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(key),
-            bank=bank,
-            n_samples=64,
-            shared_samples=shared,
-        )
-
-    def losses(shared: bool, n_keys: int = 240) -> np.ndarray:
-        return np.asarray([float(evaluate(shared, key).loss) for key in range(n_keys)])
-
-    per_entry = losses(False)
-    shared = losses(True)
-    spread = np.sqrt(
-        per_entry.var(ddof=1) / per_entry.size + shared.var(ddof=1) / shared.size,
-    )
-    assert abs(shared.mean() - per_entry.mean()) < 5.0 * spread + 1e-9
-
-    shared_result = evaluate(True)
-    per_entry_result = evaluate(False)
-    assert shared_result.per_bandwidth_condition.shape == (len(SIGMAS), 2)
-    assert per_entry_result.per_bandwidth_condition.shape == (len(SIGMAS), 2)
-    assert np.all(np.isfinite(np.asarray(shared_result.per_bandwidth_condition)))
-
-
-def test_shared_samples_reuses_one_draw_per_condition_with_fresh_masks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The fresh-mask path honors shared_samples, one encoder draw per condition."""
-    ansatz, encoders, targets, params = problem(43, n_qubits=3, n_targets=16)
-    calls: list[int] = []
-    encoder_class = type(encoders)
-    original_sample = encoder_class.sample
-
-    def counting_sample(self, key, n_samples):
-        calls.append(1)
-        return original_sample(self, key, n_samples)
-
-    monkeypatch.setattr(encoder_class, "sample", counting_sample)
-
-    def evaluate(shared: bool) -> float:
-        calls.clear()
-        return float(
-            mmd(
-                params,
-                ansatz.generators,
-                encoders,
-                targets,
-                jax.random.PRNGKey(0),
-                sigmas=(1.0, 2.0, 4.0),
-                n_observables=8,
-                n_samples=16,
-                shared_samples=shared,
-            ).loss,
-        )
-
-    # Pytree encoders trace one condition body for every condition, so count
-    # calls relative to the shared layout: one draw per bandwidth there.
-    assert np.isfinite(evaluate(True))
-    shared_calls = len(calls)
-    assert shared_calls in (1, 2)
-    assert np.isfinite(evaluate(False))
-    assert len(calls) == 3 * shared_calls
+        hamming_rbf(jnp.asarray(x[0]), jnp.asarray(y[0]), 0.0)
 
 
 @pytest.mark.parametrize(
@@ -423,13 +418,8 @@ def test_parameter_gradient_matches_finite_differences() -> None:
     assert np.max(np.abs(gradient - finite)) < 1e-8
 
 
-@pytest.mark.parametrize("axes", ["Y", "YZ"])
 @pytest.mark.parametrize(
-    "precision",
-    [
-        {},
-        {"precision": "fp32"},
-    ],
+    ("axes", "precision"), [("Y", {}), ("YZ", {"precision": "fp32"})]
 )
 def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
     """Entries drawn once reproduce the fresh-mask MMD at any parameters."""

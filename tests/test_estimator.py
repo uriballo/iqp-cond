@@ -45,7 +45,7 @@ def bits(*shape: int) -> np.ndarray:
     return np.random.default_rng(32).integers(0, 2, size=shape).astype(float)
 
 
-def test_visible_masks_and_drawn_samples_match_padded_masks_and_the_key() -> None:
+def test_visible_masks_drawn_samples_and_jit_match_the_eager_key_draw() -> None:
     visible = np.array([[1.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
     padded = np.asarray(pad_visible_masks(visible, N_QUBITS - N_VISIBLE))
     from_key = estimate(masks=visible, n_samples=64).values
@@ -53,6 +53,11 @@ def test_visible_masks_and_drawn_samples_match_padded_masks_and_the_key() -> Non
     np.testing.assert_array_equal(estimate(masks=padded, n_samples=64).values, from_key)
     drawn = estimate(masks=visible, samples=ENCODERS.sample(KEY, 64))
     np.testing.assert_array_equal(drawn.values, from_key)
+    # Under jit the drawn samples are traced, so their check waits for values.
+    jitted = jax.jit(lambda p: estimate(params=p, masks=visible, n_samples=64).values)
+    np.testing.assert_allclose(
+        jitted(np.zeros(ANSATZ.n_parameters)), from_key, atol=1e-14
+    )
 
 
 def test_flat_masks_and_rank_two_samples_for_one_condition_are_accepted() -> None:
@@ -116,13 +121,6 @@ def test_standard_errors_need_per_sample_values() -> None:
     with pytest.raises(ValueError, match="return_samples=True"):
         _ = plain.standard_errors
     assert estimate(return_samples=True).standard_errors.shape == (2, 1)
-
-
-def test_estimator_is_jittable() -> None:
-    values = jax.jit(lambda p: estimate(params=p, n_samples=64).values)(
-        np.zeros(ANSATZ.n_parameters)
-    )
-    assert values.shape == (2, 1)
 
 
 @pytest.mark.parametrize(
