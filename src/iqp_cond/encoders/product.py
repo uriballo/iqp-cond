@@ -8,6 +8,7 @@ a single random key.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -248,17 +249,6 @@ class AngleEncoder:
         object.__setattr__(self, "angles", values)
         object.__setattr__(self, "axes", normalized)
 
-    @classmethod
-    def _from_components(
-        cls,
-        angles: jnp.ndarray,
-        axes: tuple[tuple[str, ...], ...],
-    ) -> AngleEncoder:
-        instance = object.__new__(cls)
-        object.__setattr__(instance, "angles", angles)
-        object.__setattr__(instance, "axes", axes)
-        return instance
-
     def tree_flatten(
         self,
     ) -> tuple[tuple[jnp.ndarray], tuple[tuple[str, ...], ...]]:
@@ -272,7 +262,10 @@ class AngleEncoder:
         values: tuple[jnp.ndarray],
     ) -> AngleEncoder:
         """Rebuild a traced encoder without revalidating its angles."""
-        return cls._from_components(values[0], axes)
+        instance = object.__new__(cls)
+        object.__setattr__(instance, "angles", values[0])
+        object.__setattr__(instance, "axes", axes)
+        return instance
 
     @property
     def n_conditions(self) -> int:
@@ -332,22 +325,18 @@ class AngleEncoder:
     def post_hadamard_amplitudes(self) -> jnp.ndarray:
         """Return ``(n_conditions, 2**n_qubits)`` little-endian amplitudes."""
         amp_zero, amp_one = layered_amplitudes(self.angles, self.axes)
-        zero_reversed = np.asarray(amp_zero, dtype=np.complex128)[:, ::-1]
-        one_reversed = np.asarray(amp_one, dtype=np.complex128)[:, ::-1]
-        n_qubits = self.n_qubits
-        out = np.empty((self.n_conditions, 2**n_qubits), dtype=np.complex128)
-        for condition in range(self.n_conditions):
-            state = np.array(
-                [zero_reversed[condition, 0], one_reversed[condition, 0]],
-                dtype=np.complex128,
-            )
-            for qubit in range(1, n_qubits):
-                state = np.outer(
-                    state,
-                    [zero_reversed[condition, qubit], one_reversed[condition, qubit]],
-                ).ravel()
-            out[condition] = state
-        return out
+        zero = np.asarray(amp_zero, dtype=np.complex128)
+        one = np.asarray(amp_one, dtype=np.complex128)
+        # Qubit q is bit q of the index, so the last qubit is the leftmost factor.
+        return np.stack(
+            [
+                functools.reduce(
+                    np.kron,
+                    [[zero[c, q], one[c, q]] for q in reversed(range(self.n_qubits))],
+                )
+                for c in range(self.n_conditions)
+            ]
+        )
 
     def select(self, condition: int) -> AngleEncoder:
         """Return this encoder restricted to one condition."""
