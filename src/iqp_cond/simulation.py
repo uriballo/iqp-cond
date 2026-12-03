@@ -103,7 +103,6 @@ def _sample_model(
     seed: int | None = None,
     device: str | qml.devices.Device = "lightning.qubit",
 ) -> np.ndarray:
-    _validate_params(model, params)
     if n_samples < 1:
         raise ValueError("n_samples must be positive")
     return np.stack(
