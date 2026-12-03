@@ -1,10 +1,4 @@
-"""Training loop for shared conditional IQP models.
-
-One parameter vector serves every condition.  Every update selects one
-condition and one bandwidth uniformly, so its expected loss and gradient are
-those of the condition-balanced multiscale objective, and checkpoints are
-selected on a held-out validation split with fixed randomness.
-"""
+"""Training loop for shared conditional IQP models."""
 
 from __future__ import annotations
 
@@ -45,44 +39,7 @@ _CONDITION_SEED_OFFSET = 191_003
 
 @dataclass(frozen=True)
 class TrainingConfig:
-    """Optimization and Monte Carlo settings.
-
-    Defaults: 2000 Adam updates with a cosine learning rate from
-    ``learning_rate`` to ``final_learning_rate``, batches of 256 per
-    condition, and checkpoints every 25 steps by validation MMD.
-    ``sigmas=None`` resolves through :meth:`resolved_sigmas` to the mean-weight
-    targets ``(2, n/4, 0.49 n)``; explicit ``sigmas`` are scalars or, for the
-    anisotropic kernel, vectors of one bandwidth per visible qubit, all of one
-    shape.
-
-    ``n_reference_samples`` and ``n_observables``, the reference samples and
-    nonidentity observables of an update, default to ``None``: :func:`train`
-    then sets them per (condition, bandwidth) cell by
-    :func:`iqp_cond.guideline`.  An integer applies to every cell instead, so
-    either may be fixed alone.  The validation MMD uses
-    ``validation_n_observables`` and ``validation_n_reference_samples``.
-
-    Every update selects one condition and one bandwidth uniformly.
-    ``mask_refresh="step"`` draws that cell's observables directly at every
-    update; ``"cache"`` selects the cell from one compressed bank retained for
-    the fit, so it needs an integer ``n_observables``.  Both estimate the same
-    condition-balanced multiscale objective.
-
-    ``precision`` is a :class:`iqp_cond.Precision` or the name of a preset in
-    :data:`iqp_cond.PRECISIONS`, ``"fp64"`` by default; the parameters and the
-    optimizer state stay float64 under every precision.  When
-    ``precision.loss_scaled`` (fp16 in the uniform variant), the loss is
-    scaled before differentiation, starting from ``initial_loss_scale``: a
-    non-finite gradient skips the update and halves the scale, and the scale
-    doubles after 2000 consecutive finite updates.  The scale is the first
-    cotangent the fp16 rounders see, so it must start below 65504.
-
-    ``sample_chunk`` and ``observable_chunk`` evaluate the reference samples
-    and the observables in blocks of that many, bounding memory; with both
-    set, each block of observables streams its samples.  Both apply to the
-    validation MMD as well.  They are off by default: chunks are faster at
-    large sample budgets and slightly slower at small ones.
-    """
+    """Optimization and Monte Carlo settings."""
 
     steps: int = 2_000
     batch_size: int = 256
@@ -101,12 +58,7 @@ class TrainingConfig:
     mask_refresh: MaskRefresh = STEP
 
     def resolved_sigmas(self, n_visible: int) -> tuple[float, ...]:
-        """Return the bandwidth schedule for ``n_visible`` visible qubits.
-
-        Explicit ``sigmas`` win; otherwise the default mean-weight targets
-        ``(2, n/4, 0.49 n)`` are converted with
-        :func:`iqp_cond.operators.expected_mean_weight_sigmas`.
-        """
+        """Return the bandwidth schedule for ``n_visible`` visible qubits."""
         if self.sigmas is not None:
             return self.sigmas
         return expected_mean_weight_sigmas(n_visible)
@@ -166,15 +118,7 @@ class TrainingConfig:
 
 @dataclass(frozen=True)
 class TrainingResult:
-    """Best parameters and scalar training history.
-
-    ``loss_scales`` holds the loss scale used at each update (1 unless the
-    precision is loss-scaled), and ``skipped_steps`` the 1-based updates that
-    were skipped because their gradient overflowed.  ``checkpoint_params``
-    holds the parameters at each of ``validation_steps`` and
-    ``selection_scores`` the checkpoint scores, the validation MMD unless
-    ``train`` was given a ``selection_metric``.
-    """
+    """Best parameters and scalar training history."""
 
     seed: int
     best_params: np.ndarray
@@ -210,13 +154,11 @@ def _batch_schedule(
 
 
 def _bandwidth_schedule(n_bandwidths: int, steps: int, seed: int) -> np.ndarray:
-    """Return independent uniform bandwidth choices for training updates."""
     rng = np.random.default_rng(seed + _BANDWIDTH_SEED_OFFSET)
     return rng.integers(0, n_bandwidths, size=steps)
 
 
 def _condition_schedule(n_conditions: int, steps: int, seed: int) -> np.ndarray:
-    """Return independent uniform condition choices for training updates."""
     rng = np.random.default_rng(seed + _CONDITION_SEED_OFFSET)
     return rng.integers(0, n_conditions, size=steps)
 
@@ -226,7 +168,6 @@ def _validate_training_inputs(
     training_targets: np.ndarray | TargetMoments,
     validation_targets: np.ndarray | TargetMoments,
 ) -> None:
-    """Check the shared model/data conventions."""
     sources = (
         ("training_targets", training_targets),
         ("validation_targets", validation_targets),
@@ -287,7 +228,6 @@ def _initial_parameters(
     initial_params: np.ndarray | None,
     seed: int,
 ) -> jnp.ndarray:
-    """Validate explicit initial parameters or derive them from the data."""
     if initial_params is None:
         return jnp.asarray(
             parameters_from_data(
@@ -315,17 +255,6 @@ def _make_training_steps(
     sigmas: jnp.ndarray,
     settings: tuple[tuple[int, int], ...],
 ) -> Callable:
-    """Compile a scan of updates, one (condition, bandwidth) cell per update.
-
-    The condition indexes the encoder leaves, the targets, and the batch
-    rows on the device, so one program serves every condition.  Under
-    per-step refresh the bandwidth indexes ``sigmas``; under cache refresh it
-    switches between the bank's bandwidths, whose evaluated widths differ.
-    ``settings`` lists the distinct ``(reference samples, observables)`` pairs
-    of the cells, which fix the shapes of the loss.  Each update's setting
-    index switches to its pair, so the program traces one branch per pair and
-    runs only the selected one.
-    """
 
     def cell_loss(
         n_samples: int,
@@ -362,8 +291,6 @@ def _make_training_steps(
                 jax.random.fold_in(random_key, step),
                 **mask_source,
                 n_samples=n_samples,
-                # One cell has one condition and one bandwidth, so sharing only
-                # fixes the key layout of the cached-bank cell.
                 shared_samples=True,
                 precision=config.precision,
                 sample_chunk=config.sample_chunk,
@@ -383,12 +310,6 @@ def _make_training_steps(
     def _moment_cell_loss(
         n_samples, n_observables, params, encoder, targets, step, condition, bandwidth
     ):
-        """One (condition, bandwidth) cell of a moment target.
-
-        Cache refresh evaluates the pool's cell; step refresh draws
-        ``n_observables`` of its observables in proportion to their weights, each
-        weighted ``q / n_observables`` with ``q`` the cell's nonidentity mass.
-        """
         pool = targets.bank
 
         def cell(index: int) -> jnp.ndarray:
@@ -526,13 +447,6 @@ def _make_validation(
     sigmas: tuple[float, ...],
     seed: int,
 ) -> Callable[[jnp.ndarray], jnp.ndarray]:
-    """Return the fixed-randomness validation MMD as a function of parameters.
-
-    Every checkpoint would redraw the same observables and reference samples,
-    so they are drawn once for the fit; the ratios and phases are recomputed at
-    each checkpoint.  Moment targets are evaluated on every observable of their
-    own bank.
-    """
     moments = isinstance(validation_targets, TargetMoments)
     prepared = prepare_mmd(
         model.generators,
@@ -565,26 +479,7 @@ def train(
     initial_params: np.ndarray | None = None,
     selection_metric: Callable[[np.ndarray], float] | None = None,
 ) -> TrainingResult:
-    """Train one shared conditional model with fixed validation randomness.
-
-    Each update picks one condition and one bandwidth uniformly, so it is
-    unbiased for the condition-balanced multiscale MMD, and uses that cell's
-    reference samples and observables (see :class:`TrainingConfig`).  Without
-    ``initial_params`` the parameters start from
-    :func:`iqp_cond.initialization.parameters_from_data` on the pooled
-    training conditions, with seeded noise on ancilla-supported rows.  The
-    validation MMD, drawn once for the fit, selects checkpoints unless
-    ``selection_metric`` supplies another scalar score of the parameters,
-    such as an exact TVD; the validation MMD is recorded either way.
-
-    Both target arguments may instead be :class:`iqp_cond.loss.TargetMoments`,
-    which carry their own observables: cache refresh evaluates the training
-    moments' cells, step refresh draws ``config.n_observables`` of a cell's
-    observables per update in proportion to their weights, and validation
-    evaluates every observable of the validation moments.  The bandwidths then
-    come from the training bank, and ``initial_params`` and integer
-    ``n_reference_samples`` and ``n_observables`` are required.
-    """
+    """Train one shared conditional model with fixed validation randomness."""
     moments = isinstance(training_targets, TargetMoments)
     if not moments:
         training_targets = np.asarray(training_targets, dtype=np.float64)
@@ -615,7 +510,6 @@ def train(
     bandwidth_indices = _bandwidth_schedule(len(sigmas), config.steps, seed)
     condition_indices = _condition_schedule(n_conditions, config.steps, seed)
     if moments:
-        # The moment source carries its own observables and replaces the batches.
         bank, sample_targets, batch_indices = training_targets, None, None
         reference_samples = np.full(
             (n_conditions, len(sigmas)), config.n_reference_samples

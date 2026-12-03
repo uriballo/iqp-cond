@@ -1,14 +1,4 @@
-"""Generator banks and the conditional model.
-
-A generator row is a binary mask over the register; the diagonal unitary is
-``exp(i sum_j theta_j (-1)^{g_j . z})``.  :meth:`Ansatz.complete` builds the
-default two-local bank, while the constructor accepts any binary bank.
-
-The model applies that shared diagonal to a condition-dependent encoder state,
-``q_theta(x | c) = |<x| U_theta |phi(c)>|^2``.  Training uses the classically
-computable estimator; :mod:`iqp_cond.simulation` compiles the same model into a
-circuit for sampling on a simulator or backend.
-"""
+"""Generator banks and the conditional model."""
 
 from __future__ import annotations
 
@@ -41,11 +31,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Ansatz:
-    """A bank of diagonal IQP generator masks.
-
-    ``generators`` is ``(n_parameters, n_qubits)`` and binary.  The
-    constructor validates the rows before the estimator reads them mod two.
-    """
+    """A bank of diagonal IQP generator masks."""
 
     generators: jnp.ndarray
     name: str = "custom"
@@ -83,12 +69,7 @@ class Ansatz:
 
 @dataclass(frozen=True)
 class ConditionalModel:
-    """A shared IQP generator bank acting on a condition-dependent encoder.
-
-    ``n_visible`` declares how many of the encoder's qubits are measured;
-    the remaining qubits are ancillas, ordered last and marginalized.  Leaving
-    it ``None`` means every qubit is visible.
-    """
+    """A shared IQP generator bank acting on a condition-dependent encoder."""
 
     ansatz: Ansatz
     encoder: Encoder
@@ -233,14 +214,7 @@ class ConditionalModel:
         seed: int | None = None,
         dtype: object | None = None,
     ) -> np.ndarray:
-        """Return every condition's exact visible probability distribution.
-
-        When ``device`` and ``seed`` are unset and the encoder implements
-        :class:`~iqp_cond.encoders.ExactEncoder`, evaluates via the fast
-        Walsh-Hadamard transform (no PennyLane required; ``dtype`` defaults to
-        ``complex128`` and may be ``complex64`` to halve memory); otherwise
-        executes on the named or provided PennyLane device.
-        """
+        """Return every condition's exact visible probability distribution."""
         if device is None and seed is None and isinstance(self.encoder, ExactEncoder):
             from .exact import probabilities as exact_probabilities
 

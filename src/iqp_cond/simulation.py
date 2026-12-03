@@ -1,15 +1,4 @@
-"""Sampling the conditional model through PennyLane backends.
-
-Training never uses this module.  It compiles the model into a circuit (the
-encoder preparation, a Hadamard layer, the shared diagonal as
-``MultiRZ(-2 theta_j)`` per nonzero generator, a second Hadamard layer, and a
-measurement of the visible wires), so the same model runs on a simulator or on
-hardware::
-
-    from iqp_cond.simulation import build_qnode
-
-    qnode = build_qnode(model, params, 0, device="default.qubit", shots=1024)
-"""
+"""Sampling the conditional model through PennyLane backends."""
 
 from __future__ import annotations
 
@@ -67,7 +56,6 @@ def _qnode(
     device: qml.devices.Device,
     measure,
 ) -> qml.QNode:
-    """The model circuit for one condition, measuring the visible wires."""
     generators = np.asarray(model.generators, dtype=np.float64)
 
     def hadamards() -> None:
@@ -80,7 +68,6 @@ def _qnode(
         for theta, generator in zip(values, generators, strict=True):
             wires = tuple(int(qubit) for qubit, bit in enumerate(generator) if bit)
             if wires:
-                # MultiRZ(phi) = exp(-i phi/2 Z_g), so -2 theta gives exp(+i theta Z_g).
                 qml.MultiRZ(-2.0 * float(theta), wires=wires)
         hadamards()
         return measure(wires=range(model.visible))
@@ -97,14 +84,7 @@ def build_qnode(
     shots: int | None = None,
     seed: int | None = None,
 ) -> qml.QNode:
-    """Compile one condition's model circuit into a PennyLane QNode.
-
-    ``device`` is a PennyLane device name, defaulting to
-    ``"lightning.qubit"``, or an already-built device that must act on
-    ``model.n_qubits`` wires.  ``seed`` applies only to devices built from a
-    name.  The QNode measures the visible wires and needs finite shots; pass
-    ``shots`` here or wrap the result with ``qml.set_shots``.
-    """
+    """Compile one condition's model circuit into a PennyLane QNode."""
     if not 0 <= condition < model.encoder.n_conditions:
         raise IndexError(f"condition {condition} outside the batch")
     values = _validate_params(model, params)
@@ -123,8 +103,6 @@ def _sample_model(
     seed: int | None = None,
     device: str | qml.devices.Device = "lightning.qubit",
 ) -> np.ndarray:
-    """Draw ``(conditions, n_samples, n_visible)`` bitstrings, one circuit per
-    condition; a seed is offset by the condition index."""
     _validate_params(model, params)
     if n_samples < 1:
         raise ValueError("n_samples must be positive")
@@ -147,7 +125,6 @@ def _sample_model(
 
 
 def _reverse_bits(indices: np.ndarray, n_bits: int) -> np.ndarray:
-    """Bit-reverse PennyLane's wire-ordered indices into little-endian."""
     out = np.zeros_like(indices)
     for bit in range(n_bits):
         out |= ((indices >> bit) & 1) << (n_bits - 1 - bit)
@@ -161,8 +138,6 @@ def _probabilities(
     device: str | qml.devices.Device = "lightning.qubit",
     seed: int | None = None,
 ) -> np.ndarray:
-    """Return the exact visible distribution ``(conditions, 2**n_visible)`` on an
-    analytic device, little-endian."""
     values = _validate_params(model, params)
     order = _reverse_bits(np.arange(2**model.visible), model.visible)
     return np.stack(

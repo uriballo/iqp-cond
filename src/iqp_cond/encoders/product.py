@@ -1,10 +1,4 @@
-"""The product-state angle encoder.
-
-:class:`AngleEncoder` builds a product state from any number of fixed-axis
-single-qubit rotation layers.  ``angles`` has a leading condition axis, and
-every method keeps that axis, because the estimator samples all conditions from
-a single random key.
-"""
+"""The product-state angle encoder."""
 
 from __future__ import annotations
 
@@ -24,11 +18,6 @@ _ROTATION_AXES = ("X", "Y", "Z")
 
 
 def _real_angles(angles: jnp.ndarray) -> jnp.ndarray:
-    """Return ``angles`` as a JAX array, keeping float32 and promoting the rest.
-
-    Float32 angles come from the ``fp32`` precision policy, which casts the
-    encoder before its ratio query; anything else runs in float64.
-    """
     angles = jnp.asarray(angles)
     if angles.dtype == jnp.float32:
         return angles
@@ -38,14 +27,6 @@ def _real_angles(angles: jnp.ndarray) -> jnp.ndarray:
 def _local_amplitudes(
     angles: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return the post-Hadamard ``(amp_zero, amp_one)`` of ``RY(a)|0>``.
-
-    Writing ``c = cos(a/2)`` and ``s = sin(a/2)`` the state is
-    ``(c + s)/sqrt(2) |0> + (c - s)/sqrt(2) |1>``.  The amplitudes are real and
-    keep the precision of ``angles``, so the ratio query runs on real
-    arithmetic, which halves the memory traffic of its ``(samples, masks,
-    qubits)`` intermediate.
-    """
     angles = _real_angles(angles)
     complex_dtype = jnp.result_type(angles.dtype, jnp.complex64)
     cosine = jnp.cos(angles / 2.0)
@@ -55,10 +36,7 @@ def _local_amplitudes(
     pre_zero = cosine * zero - sine * one
     pre_one = sine * zero + cosine * one
     scale = jnp.sqrt(jnp.asarray(2.0, dtype=angles.dtype))
-    # XLA divides complex by real differently from real by real, using a
-    # reciprocal multiply, so the code takes the components from the complex
-    # expression the regression fixtures pin instead of recomputing them in
-    # real arithmetic.
+    # Real parts of the complex division keep the bits the regression fixtures pin.
     return (
         jnp.real((pre_zero + pre_one) / scale),
         jnp.real((pre_zero - pre_one) / scale),
@@ -70,13 +48,6 @@ def _normalize_axes(
     n_layers: int,
     n_qubits: int,
 ) -> tuple[tuple[str, ...], ...]:
-    """Return ``axes`` as a validated ``(n_layers, n_qubits)`` tuple.
-
-    A layer may be any sequence of labels, so ``("YYY", ("X", "Y", "X"))`` is
-    valid for three qubits.  The first layer must not contain ``Z``, because
-    ``R_Z`` on ``|0>`` is a global phase that cancels from every probability
-    and ratio, and accepting it would silently ignore its angle.
-    """
     if isinstance(axes, str):
         raise TypeError(
             "axes must be a sequence of layers, not a single string; pass "
@@ -113,15 +84,7 @@ def layered_amplitudes(
     angles: jnp.ndarray,
     axes: Sequence[Sequence[str]],
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return the post-Hadamard amplitudes of a layered product state.
-
-    ``angles`` is ``(n_conditions, n_layers, n_qubits)`` and ``axes`` the
-    matching rotation labels, layer 0 applied first.  The amplitudes are real
-    when every layer is ``Y``, including the one-layer case, which uses the
-    pinned ``RY`` expression, and complex whenever an ``X`` or ``Z`` rotation
-    is present.  The amplitudes keep the precision of float32 ``angles`` and are
-    float64 otherwise.
-    """
+    """Return the post-Hadamard amplitudes of a layered product state."""
     values = _real_angles(angles)
     if values.ndim != 3:
         raise ValueError(
@@ -142,13 +105,11 @@ def layered_amplitudes(
         layer_cosine = cosine[:, layer, :]
         layer_sine = sine[:, layer, :]
         if all_y:
-            # R_Y(a) = [[c, -s], [s, c]].
             new_zero = layer_cosine * zero_state - layer_sine * one_state
             new_one = layer_sine * zero_state + layer_cosine * one_state
         else:
             z_mask = jnp.asarray([label == "Z" for label in labels])[None, :]
             x_mask = jnp.asarray([label == "X" for label in labels])[None, :]
-            # R_Z(a) = diag(e^{-ia/2}, e^{+ia/2}), R_X(a) = [[c, -is], [-is, c]].
             phase = jnp.exp(0.5j * values[:, layer, :])
             rotation_00 = jnp.where(z_mask, jnp.conj(phase), layer_cosine)
             rotation_01 = jnp.where(
@@ -176,30 +137,17 @@ def _product_log_ratios(
     samples: jnp.ndarray,
     masks: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return ``(C, S, R)`` log-magnitudes and arguments of the product ratios.
-
-    A product-state ratio factorizes over the flipped qubits, so its logarithm
-    is a contraction of the per-sample local log-ratios with the masks.
-    Running that contraction as one matrix product avoids the ``(samples,
-    masks, qubits)`` intermediate of the direct product.  The magnitudes, the
-    arguments and the vanishing factors contract separately, so a zero local
-    factor gives an exact ``-inf`` log-magnitude.  For real amplitudes the
-    argument is the count of negative factors, whose parity is the exact sign.
-    The contraction runs in the real precision of the amplitudes.  Compiled once
-    so eager calls dispatch once.
-    """
     zero_to_one = _safe_ratio(amp_one, amp_zero)[:, None, :]
     one_to_zero = _safe_ratio(amp_zero, amp_one)[:, None, :]
     local = jnp.where(samples == 0.0, zero_to_one, one_to_zero)
     vanishing = local == 0.0
     log_magnitude = jnp.log(jnp.where(vanishing, 1.0, jnp.abs(local)))
     is_complex = jnp.iscomplexobj(local)
-    # Real ratios contract a negative-factor count, whose parity is the
-    # exact sign; complex ratios contract their arguments.
+    # Real ratios contract the negative-factor count, whose parity is the exact sign.
     angle = jnp.angle(local) if is_complex else (local < 0.0)
     real = log_magnitude.dtype
     features = jnp.stack([log_magnitude, angle.astype(real), vanishing.astype(real)])
-    # Pinned, since fp32 contractions on NVIDIA GPUs default to tf32.
+    # One matmul of log-ratios with the masks avoids a (samples, masks, qubits) array.
     totals = jnp.einsum(
         "kcsn,rn->kcsr",
         features,
@@ -212,16 +160,7 @@ def _product_log_ratios(
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, init=False)
 class AngleEncoder:
-    """Product-state encoder with stacked single-qubit rotation layers.
-
-    ``angles`` is ``(n_conditions, n_layers, n_qubits)`` and ``axes`` the
-    static ``(n_layers, n_qubits)`` rotation labels, with layer 0 applied
-    first.  A single all-``Y`` layer is the plain ``RY`` product state.
-    Anything else composes rotations, which makes the local amplitudes complex
-    as soon as ``X`` or ``Z`` appears, because only ``Y`` keeps the
-    single-qubit matrices real.  The local post-Hadamard amplitudes are
-    derived from the angles wherever sampling and ratio queries need them.
-    """
+    """Product-state encoder with stacked single-qubit rotation layers."""
 
     angles: jnp.ndarray
     axes: tuple[tuple[str, ...], ...]
@@ -289,7 +228,6 @@ class AngleEncoder:
 
     @property
     def _complex(self) -> bool:
-        """Whether an ``X`` or ``Z`` rotation makes the ratios complex."""
         return any(label != "Y" for layer in self.axes for label in layer)
 
     def _log_amplitude_ratios(
@@ -297,7 +235,6 @@ class AngleEncoder:
         samples: jnp.ndarray,
         masks: jnp.ndarray,
     ) -> tuple[jnp.ndarray, jnp.ndarray]:
-        """Return the log-magnitudes and arguments of :meth:`amplitude_ratios`."""
         amp_zero, amp_one = layered_amplitudes(self.angles, self.axes)
         return _product_log_ratios(amp_zero, amp_one, samples, masks)
 
@@ -306,17 +243,12 @@ class AngleEncoder:
         samples: jnp.ndarray,
         masks: jnp.ndarray,
     ) -> tuple[jnp.ndarray, jnp.ndarray] | None:
-        """Return ``(log_magnitudes, arguments)`` when complex, else ``None``."""
         if not self._complex:
             return None
         return self._log_amplitude_ratios(samples, masks)
 
     def amplitude_ratios(self, samples: jnp.ndarray, masks: jnp.ndarray) -> jnp.ndarray:
-        """Return ``(n_conditions, n_samples, n_masks)`` product ratios.
-
-        See :func:`_product_log_ratios`; a ``-inf`` log-magnitude gives an exact
-        zero ratio.
-        """
+        """Return ``(n_conditions, n_samples, n_masks)`` product ratios."""
         log_magnitude, argument = self._log_amplitude_ratios(samples, masks)
         if self._complex:
             return jnp.exp(log_magnitude + 1j * argument)
@@ -327,7 +259,6 @@ class AngleEncoder:
         amp_zero, amp_one = layered_amplitudes(self.angles, self.axes)
         zero = np.asarray(amp_zero, dtype=np.complex128)
         one = np.asarray(amp_one, dtype=np.complex128)
-        # Qubit q is bit q of the index, so the last qubit is the leftmost factor.
         return np.stack(
             [
                 functools.reduce(
@@ -345,11 +276,7 @@ class AngleEncoder:
         return select_condition(self, condition)
 
     def preparation(self, condition: int) -> Callable[[], None]:
-        """Return a callable queuing this condition's rotation layers.
-
-        Layer 0 is queued first.  PennyLane is imported here so that importing
-        the package does not import it.
-        """
+        """Return a callable queuing this condition's rotation layers."""
         if not 0 <= condition < self.n_conditions:
             raise IndexError(f"condition {condition} outside the batch")
         import pennylane as qml

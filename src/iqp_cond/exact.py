@@ -1,11 +1,4 @@
-"""Exact output distributions of conditional IQP models, without a circuit simulator.
-
-Every IQP gate is diagonal, so with ``psi = H^n |phi(c)>`` the encoder's
-post-Hadamard state, the output amplitudes are ``H^n D psi``: the phase
-``D(z) = exp(i sum_j theta_j chi_j(z))``, with ``chi_j(z) = (-1)^(g_j . z)``,
-followed by one fast Walsh-Hadamard transform.  The cost is ``O(m 2^n)`` for
-``m`` generators, whatever the circuit's depth.
-"""
+"""Exact output distributions of conditional IQP models, without a circuit simulator."""
 
 from __future__ import annotations
 
@@ -22,7 +15,6 @@ __all__ = ["probabilities", "walsh_hadamard"]
 def _phases(
     params: jnp.ndarray, generators: np.ndarray, n_qubits: int, dtype
 ) -> jnp.ndarray:
-    """Return ``sum_j theta_j chi_j(z)`` for every little-endian basis index."""
     index = jnp.arange(2**n_qubits, dtype=jnp.uint32)
     masks = jnp.asarray(generators @ (1 << np.arange(n_qubits)), dtype=jnp.uint32)
 
@@ -54,13 +46,7 @@ def walsh_hadamard(state: jnp.ndarray, n_qubits: int) -> jnp.ndarray:
 def probabilities(
     model: ConditionalModel, params: np.ndarray, *, dtype=jnp.complex128
 ) -> np.ndarray:
-    """Return every condition's exact visible distribution, ``(C, 2**n_visible)``.
-
-    Indices are little-endian, as in :meth:`ConditionalModel.probabilities`;
-    ancillas are the highest qubits and are summed out.  The encoder must
-    provide ``post_hadamard_amplitudes``.  ``dtype=jnp.complex64`` halves the
-    memory, for large registers, at single-precision accuracy.
-    """
+    """Return every condition's exact visible distribution, ``(C, 2**n_visible)``."""
     encoder = model.encoder
     if not isinstance(encoder, ExactEncoder):
         raise TypeError("the encoder must provide post_hadamard_amplitudes")

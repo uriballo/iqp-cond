@@ -1,13 +1,4 @@
-"""Monte Carlo Pauli-Z estimation for conditional IQP circuits.
-
-For a Fourier mask ``a`` the estimator averages
-``Re[R_c(z, a) exp(i Delta_a f_theta(z))]`` over basis samples ``z`` drawn
-from the post-Hadamard reference state.  The encoder supplies
-``R_c(z, a) = psi_c(z xor a)/psi_c(z)``, where
-``psi_c(z) = <z|H^n|phi(c)>``; the diagonal phase bank supplies ``Delta_a f``.
-Both pieces are classically computable, so the estimator is unbiased with
-bounded variance and its parameter gradient is available in closed form.
-"""
+"""Monte Carlo Pauli-Z estimation for conditional IQP circuits."""
 
 from __future__ import annotations
 
@@ -31,14 +22,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class ExpectationEstimate:
-    """Pauli-Z estimates for every condition and mask.
-
-    ``values`` has shape ``(n_conditions, n_masks)``.  ``sample_values`` holds
-    the ``(conditions, samples, masks)`` per-sample values and is ``None``
-    unless ``return_samples=True``.  It needs a large allocation, so only the
-    loss and callers computing their own variance ask for it.
-    ``standard_errors`` derives from it on demand.
-    """
+    """Pauli-Z estimates for every condition and mask."""
 
     values: jnp.ndarray
     n_samples: int
@@ -70,20 +54,11 @@ def _validate_binary(name: str, values: jnp.ndarray) -> None:
         raise ValueError(f"{name} must contain only zeros and ones")
 
 
-# Generators of at most this weight build their parities by gathering their
-# support's columns, reading that many entries per (row, generator) where the
-# matrix product reads all n; above it the product is the cheaper pass.
+# Light generators gather their support's spins instead of a matmul over all qubits.
 _GATHER_MAX_WEIGHT = 8
 
 
 def _generator_supports(generators: jnp.ndarray) -> jnp.ndarray | None:
-    """Return each generator's qubits, ``(n_generators, max weight)``, or ``None``.
-
-    Rows are padded with ``n_qubits``, an index past the last qubit.  ``None``
-    when the generators are traced (their supports are not known while
-    tracing) or heavier than ``_GATHER_MAX_WEIGHT``; the parities then
-    multiply by the generator matrix.
-    """
     if isinstance(generators, jax.core.Tracer):
         return None
     rows, columns = np.nonzero(np.asarray(generators))
@@ -97,11 +72,7 @@ def _generator_supports(generators: jnp.ndarray) -> jnp.ndarray | None:
 
 
 def _row_major(x: jnp.ndarray) -> jnp.ndarray:
-    """``x`` pinned row-major, as the gathers that build it write it.
-
-    Otherwise XLA's layout assignment may pass a product's preferred operand
-    layout back into the gather, whose writes then become strided.
-    """
+    # Row-major, as the gather writes it, so XLA cannot make those writes strided.
     return with_layout_constraint(x, Layout((0, 1)))
 
 
@@ -111,13 +82,6 @@ def _sample_characters(
     supports: jnp.ndarray | None,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return ``1 - 2 (samples @ generators.T mod 2)``, ``(samples, generators)``.
-
-    Gathered, each character is the product of its support's spins
-    ``1 - 2 z``, with a unit spin past the last qubit for the padding; the
-    matrix product sums in the contraction's dtype.  Both are exact, so they
-    agree bit for bit, and come in :meth:`_Arithmetic.character_dtype`.
-    """
     dtype = arithmetic.character_dtype()
     if supports is None:
         accumulate = arithmetic.dtype("gemm_accumulate")
@@ -125,6 +89,7 @@ def _sample_characters(
             samples.astype(accumulate) @ generators.astype(accumulate).T, 2.0
         )
         return (1.0 - 2.0 * parities).astype(dtype)
+    # The support's spin product is exact, so it equals the matmul parities bit for bit.
     spins = jnp.pad(
         1.0 - 2.0 * samples.astype(dtype), ((0, 0), (0, 1)), constant_values=1
     )
@@ -137,19 +102,10 @@ def _flip_parities(
     supports: jnp.ndarray | None,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return which generators each mask flips, ``(generators, masks)``.
-
-    Gathered, they come as uint8 zeros and ones, a quarter of float32's
-    memory traffic; the matrix product gives them in the contraction's dtype.
-    Generators run along the rows, so the gradient with respect to the
-    weighted flips, which the backward product writes as ``(generators,
-    masks)``, reaches the parameters without a transpose.
-    They depend on the masks only, so the loss builds them once per block of
-    observables rather than once per block of samples.
-    """
     if supports is None:
         dtype = arithmetic.dtype("gemm_accumulate")
         return jnp.mod(generators.astype(dtype) @ masks.astype(dtype).T, 2.0)
+    # uint8 flips, generator-major, so the backward product needs no transpose.
     padded = jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1))).T
     return _row_major(jnp.sum(padded[supports], axis=1, dtype=jnp.uint8) & 1)
 
@@ -162,16 +118,8 @@ def _phase_differences(
     samples: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return ``Delta_a f_theta(z)`` for every sample and mask.
-
-    Characters and flip parities are exact; the contraction rounds its inputs
-    and accumulates in the GEMM knobs' formats, and the phases are stored in
-    the ``phases`` format.
-    """
     dtype = arithmetic.dtype("gemm_accumulate")
-    # Flattening the leading (condition, sample) axes keeps both contractions
-    # plain matrix products; under the loss's condition vmap, batched einsums
-    # with the unit condition axis measured about a quarter slower on CPU.
+    # Flattened (condition, sample) axes keep both contractions plain matmuls.
     leading = samples.shape[:-1]
     sample_characters = _sample_characters(
         samples.reshape(-1, samples.shape[-1]), generators, supports, arithmetic
@@ -193,8 +141,7 @@ def _sample_values(
     phases: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    # Re[R exp(i phi)] = Re R cos phi - Im R sin phi, which skips the complex
-    # exponential and, for real ratios, the sine and the imaginary part.
+    # Re[R e^(i phi)] = Re R cos phi - Im R sin phi skips the complex exponential.
     if jnp.iscomplexobj(ratios):
         real = arithmetic.round(jnp.real(ratios), "ratios")
         imaginary = arithmetic.round(jnp.imag(ratios), "ratios")
@@ -213,16 +160,6 @@ def _ratio_sample_values(
     phases: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return the per-sample values ``Re[R exp(i Delta f)]``.
-
-    Complex angle-encoder ratios are evaluated from their log-polar form as
-    ``|R| cos(arg R + Delta f)``, one exponential and one cosine per entry
-    instead of a complex exponential and complex product; that measured about
-    a third faster.  It was slower for real ratios and the parity encoder, so
-    every other encoder supplies ``R``.  Below fp64 ``ratios``, the encoder's
-    floating leaves, the samples and the masks are cast to float32 first, so
-    the query runs in float32 before its outputs are rounded.
-    """
     if arithmetic.dtype("ratios") != jnp.dtype(jnp.float64):
 
         def cast(leaf: jnp.ndarray) -> jnp.ndarray:
@@ -238,6 +175,7 @@ def _ratio_sample_values(
         if isinstance(encoder, _PolarRatioEncoder)
         else None
     )
+    # Log-polar ratios: |R| cos(arg R + phi), a third faster than complex products.
     if polar is not None:
         log_magnitudes, arguments = polar
         magnitudes = arithmetic.round(jnp.exp(log_magnitudes), "ratios")
@@ -259,7 +197,6 @@ def _character_samples(
     samples: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return the per-sample values ``Re[R exp(i Delta f)]``."""
     phases = _phase_differences(
         params, generators, supports, flip_parities, samples, arithmetic
     )
@@ -278,27 +215,9 @@ def estimate_pauli_z(
     precision: str | Precision = "fp64",
     return_samples: bool = False,
 ) -> ExpectationEstimate:
-    """Estimate Pauli-Z expectations for one or more conditions.
-
-    Pass ``key`` with ``n_samples`` to draw fresh reference samples, or
-    ``samples`` to reuse a ``(conditions, samples, qubits)`` draw; the draw
-    must match the encoder's condition and qubit axes, because a size-1 axis
-    would otherwise broadcast silently.  A rank-two ``(samples, qubits)`` draw
-    is accepted only for a single-condition encoder, because sharing one draw
-    across different reference states would bias every condition but the one
-    it was sampled from.  ``masks`` has shape ``(n_masks, n_qubits)``.
-    Visible-width masks are accepted and padded with identity on the ancilla
-    positions.  The padding follows the visible-first convention of
-    :mod:`iqp_cond.model`.
-
-    ``precision`` is a :class:`iqp_cond.Precision` or the name of a preset in
-    :data:`iqp_cond.PRECISIONS`; values come back in float64 when the
-    statistics are fp64 and in float32 otherwise.  Stochastic rounding draws
-    its bits from ``key``, so it is unavailable with pre-drawn ``samples``.
-    """
+    """Estimate Pauli-Z expectations for one or more conditions."""
     resolve_precision(precision)
     params = jnp.asarray(params, dtype=jnp.float64)
-    # Read before the conversion, which stages concrete generators under a trace.
     given_generators = generators
     generators = jnp.asarray(generators, dtype=jnp.float64)
     masks = jnp.asarray(masks, dtype=jnp.float64)
@@ -347,8 +266,6 @@ def estimate_pauli_z(
         raise ValueError("samples must have shape (conditions, samples, qubits)")
     else:
         drawn = samples
-    # A size-1 axis would otherwise broadcast through the encoder and the phase
-    # contraction, silently mixing reference states or qubits.
     if drawn.shape[0] != encoders.n_conditions:
         raise ValueError(
             f"sample condition axis has {drawn.shape[0]} entries but the encoder "

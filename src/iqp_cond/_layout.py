@@ -1,9 +1,4 @@
-"""Visible-first register layout shared by the model, estimator, and loss.
-
-The visible qubits come first and the ancillas last.  These helpers live apart
-from :mod:`iqp_cond.model` so the estimator and the loss can use them without
-importing the model, which itself builds on the estimator and the loss.
-"""
+"""Visible-first register layout shared by the model, estimator, and loss."""
 
 from __future__ import annotations
 
@@ -15,12 +10,7 @@ def ancilla_support(
     generators: jnp.ndarray | np.ndarray,
     n_visible: int,
 ) -> np.ndarray:
-    """Return the parameter mask whose generators act on an ancilla qubit.
-
-    Under the visible-first ordering this is the set of parameters that have no
-    data-based initialization and receive seeded noise instead; pass it to
-    :func:`iqp_cond.parameters_from_data`.
-    """
+    """Return the parameter mask whose generators act on an ancilla qubit."""
     rows = np.asarray(generators)
     if rows.ndim != 2:
         raise ValueError("generators must have shape (n_generators, n_qubits)")
@@ -33,11 +23,7 @@ def pad_visible_masks(
     masks: jnp.ndarray | np.ndarray,
     n_ancillas: int,
 ) -> jnp.ndarray:
-    """Extend visible-qubit masks to the model register by zero padding.
-
-    ``masks`` has shape ``(n_masks, n_visible)``; the result has shape
-    ``(n_masks, n_visible + n_ancillas)``.
-    """
+    """Extend visible-qubit masks to the model register by zero padding."""
     masks = jnp.asarray(masks)
     if n_ancillas < 0:
         raise ValueError("n_ancillas must be nonnegative")

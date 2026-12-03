@@ -1,17 +1,4 @@
-"""Conformance checks for custom encoders against an independent PennyLane oracle.
-
-An encoder is truthful for training only when its two classically tractable
-operations describe one and the same post-Hadamard state: ``sample`` draws from
-``|psi_c(z)|**2`` and ``amplitude_ratios`` returns ``psi_c(z xor a) / psi_c(z)``
-for ``psi_c(z) = <z|H^n|phi(c)>``.  :func:`check_encoder` derives that state from
-the encoder's own preparation callable through PennyLane, compares both
-operations against it, and reports contract violations, statistical mismatches,
-and observations that are not violations.
-
-The reference is a statevector built on ``default.qubit``, so a check is limited
-to small registers; ``max_qubits`` guards that limit.  PennyLane is imported
-inside the functions, because importing :mod:`iqp_cond` must not import it.
-"""
+"""Conformance checks for custom encoders against an independent PennyLane oracle."""
 
 from __future__ import annotations
 
@@ -26,22 +13,14 @@ from .encoders.base import check_condition_pytree, select_condition
 
 __all__ = ["EncoderCheck", "check_encoder"]
 
-#: Smallest expected outcome count for the full-distribution chi-square test.
 _MIN_EXPECTED = 5.0
 
-#: Ratio errors are judged where both amplitudes reach this fraction of the
-#: largest one; below it the ratio is rounding noise rather than signal.
 _SIGNIFICANCE_FLOOR = 1e-3
 
 
 @dataclass(frozen=True)
 class EncoderCheck:
-    """Outcome of :func:`check_encoder`.
-
-    ``failures`` lists contract and comparison violations; ``notes`` lists
-    observations that are not violations, such as ratio entries skipped where a
-    reference amplitude vanishes.  ``ok`` is true when ``failures`` is empty.
-    """
+    """Outcome of :func:`check_encoder`."""
 
     n_qubits: int
     n_conditions: int
@@ -86,7 +65,6 @@ class EncoderCheck:
 
 
 def _goodness_of_fit(observed: np.ndarray, expected: np.ndarray) -> float:
-    """Upper-tail p-value of a chi-square comparison, zero for impossible draws."""
     if np.any((expected <= 0.0) & (observed > 0.0)):
         return 0.0
     usable = expected > 0.0
@@ -104,12 +82,6 @@ def _law_p_values(
     n_samples: int,
     n_qubits: int,
 ) -> list[float]:
-    """Chi-square p-values for the full law, the marginals, and pairwise parity.
-
-    The full-distribution test runs only while every expected count reaches
-    :data:`_MIN_EXPECTED`; the marginal and pairwise tests are valid at any
-    register size.
-    """
     p_values = []
     expected = n_samples * law
     if (expected >= _MIN_EXPECTED).all():
@@ -142,7 +114,6 @@ def _law_p_values(
 
 
 def _reference_states(encoder: Encoder, n_qubits: int, n_conditions: int) -> np.ndarray:
-    """Every condition's post-Hadamard state, little-endian, from PennyLane."""
     import pennylane as qml
 
     from .simulation import _prepare, _reverse_bits
@@ -161,7 +132,6 @@ def _reference_states(encoder: Encoder, n_qubits: int, n_conditions: int) -> np.
 
 
 def _tape_signature(encoder: Encoder, condition: int) -> tuple:
-    """Names and wires of the operations a condition's preparation queues."""
     import pennylane as qml
 
     operations = qml.tape.make_qscript(encoder.preparation(condition))().operations
@@ -177,11 +147,6 @@ def _probe_rows(
     probes: int,
     seed: int,
 ) -> np.ndarray:
-    """Draw ``(conditions, probes, n_qubits)`` bitstrings from the reference law.
-
-    Probing at the reference distribution keeps the ratio denominators typical,
-    and it keeps the ratio verdict independent of ``sample``.
-    """
     rows = []
     for condition in range(states.shape[0]):
         law = np.abs(states[condition]) ** 2
@@ -197,7 +162,6 @@ def _probe_rows(
 
 
 def _probe_masks(n_qubits: int, n_masks: int, seed: int) -> np.ndarray:
-    """Masks to probe, with the empty mask first and one single-qubit mask each."""
     masks = [np.zeros(n_qubits)]
     for qubit in range(n_qubits):
         mask = np.zeros(n_qubits)
@@ -218,12 +182,6 @@ def _ratio_report(
     *,
     floor: float,
 ) -> tuple[float, int, int, float]:
-    """Compare reported ratios with the reference.
-
-    Returns the worst relative error, the number of compared entries, the number
-    skipped below the significance floor, and the worst deviation from one for
-    the empty mask (``masks[0]``), which must be exactly one.
-    """
     weights = 2 ** np.arange(n_qubits)
     ratios = np.asarray(encoder.amplitude_ratios(probes, masks))
     shape = (states.shape[0], probes.shape[1], masks.shape[0])
@@ -270,7 +228,6 @@ def _ratio_report(
 
 
 def _sample_failures(samples: np.ndarray, shape: tuple[int, int, int]) -> list[str]:
-    """Contract failures for one ``sample`` result."""
     if samples.shape != shape:
         return [f"sample returned shape {samples.shape}; expected {shape}"]
     if np.iscomplexobj(samples):
@@ -290,7 +247,6 @@ def _sampling_report(
     n_qubits: int,
     notes: list[str],
 ) -> tuple[float, float]:
-    """Worst chi-square p-value and worst total-variation distance."""
     weights = 2 ** np.arange(n_qubits)
     p_value = 1.0
     distance = 0.0
@@ -329,20 +285,7 @@ def check_encoder(
     p_min: float = 1e-6,
     max_qubits: int = 16,
 ) -> EncoderCheck:
-    """Check a custom encoder's sampling and ratio queries against PennyLane.
-
-    The reference state is built from the encoder's own ``preparation``, so the
-    check compares the classically tractable operations with the circuit the
-    encoder declares.  All randomness is seeded, so a verdict is reproducible.
-    Raises ``ValueError`` only when the check cannot run at all, such as a
-    register above ``max_qubits``; encoder misbehaviour is reported in
-    ``EncoderCheck.failures``.
-
-    ``rtol`` is the relative ratio tolerance, ``floor`` the amplitude
-    significance floor for ratio comparisons, ``p_min`` the smallest acceptable
-    chi-square p-value, and ``seed`` the draw behind both the ratio probes and
-    the sampling test.
-    """
+    """Check a custom encoder's sampling and ratio queries against PennyLane."""
     n_qubits = int(encoder.n_qubits)
     n_conditions = int(encoder.n_conditions)
     if n_qubits < 1 or n_conditions < 1:
@@ -533,16 +476,6 @@ def _restriction_report(
     n_samples: int,
     seed: int,
 ) -> list[str]:
-    """Check that row ``c`` of the leaves restricts the encoder to condition ``c``.
-
-    Training restricts the encoder by indexing its leaves, so a leaf whose
-    leading axis is not the condition axis silently changes the objective.
-    Training calls only ``sample`` and ``amplitude_ratios`` on a restriction,
-    so the restricted ratios must match the batched ones for that condition.
-    Realized samples are not comparable across the two call shapes, because
-    the draws are independent; the restricted sampling law is checked against
-    the reference instead.
-    """
     try:
         check_condition_pytree(encoder)
     except TypeError as error:

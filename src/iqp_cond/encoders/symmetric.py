@@ -1,20 +1,4 @@
-"""Entangled encoders whose amplitudes depend only on Hamming weights.
-
-The parity encoders treat the leaves ``0, ..., n - 2`` identically and the
-last qubit as a root; the collective phase and spin-symmetric encoders treat
-every qubit identically.  The post-Hadamard amplitudes then depend only on
-the leaf weight and the root bit, so sampling and ratio queries reduce to a
-table with one entry per weight shell, even though the states are entangled.
-
-The shell tables come from a Krawtchouk transform, an alternating sum with
-absolute rounding error near machine precision: shells with appreciable
-probability, and ratio queries at sampled strings, stay accurate, but beyond
-about 24 qubits negligible shells lose their relative accuracy, so
-:meth:`post_hadamard_amplitudes` is exact only on small registers.
-Construction raises :class:`FloatingPointError` if a table is not
-normalised.  Qubit ``q`` is bit ``q`` of a little-endian index and PennyLane
-wire ``q``, as in :class:`~iqp_cond.AngleEncoder`.
-"""
+"""Entangled encoders whose amplitudes depend only on Hamming weights."""
 
 from __future__ import annotations
 
@@ -37,12 +21,10 @@ __all__ = [
     "TwistedParityEncoder",
 ]
 
-#: Largest normalisation error accepted for a shell table.
 _NORM_TOLERANCE = 1e-10
 
 
 def _condition_values(name: str, values: object) -> np.ndarray:
-    """Return a validated nonempty, finite, real ``(n_conditions,)`` array."""
     if np.iscomplexobj(values):
         raise ValueError(f"{name} must be real")
     array = np.asarray(values, dtype=np.float64)
@@ -54,7 +36,6 @@ def _condition_values(name: str, values: object) -> np.ndarray:
 
 
 def _register_size(n_qubits: object, minimum: int) -> int:
-    """Return ``n_qubits`` as an integer of at least ``minimum``."""
     if (
         isinstance(n_qubits, bool)
         or not isinstance(n_qubits, (int, np.integer))
@@ -65,10 +46,6 @@ def _register_size(n_qubits: object, minimum: int) -> int:
 
 
 def _krawtchouk(n: int) -> np.ndarray:
-    """Return ``K[w, k] = sum over |x| = k of (-1)**(x . z)`` for any ``|z| = w``.
-
-    Entries are summed exactly in integers before conversion to float.
-    """
     return np.asarray(
         [
             [
@@ -85,18 +62,12 @@ def _krawtchouk(n: int) -> np.ndarray:
 
 
 def _log_binomials(n: int) -> np.ndarray:
-    """Return ``log C(n, w)`` for ``w = 0, ..., n``."""
     return np.asarray(
         [lgamma(n + 1) - lgamma(w + 1) - lgamma(n - w + 1) for w in range(n + 1)],
     )
 
 
 def _collective_spin(n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(J_z, J_x)`` on ``n`` spins in the Dicke basis.
-
-    Dicke state ``w`` is the normalised symmetric state of Hamming weight ``w``,
-    so ``J_z`` has eigenvalue ``n/2 - w`` on it.
-    """
     j = n / 2
     jz = np.diag(j - np.arange(n + 1)).astype(np.complex128)
     m = j - np.arange(n)
@@ -105,7 +76,6 @@ def _collective_spin(n: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _check_normalised(shells: np.ndarray, n_leaves: int) -> None:
-    """Raise when a ``(C, roots, n_leaves + 1)`` table is not normalised."""
     counts = np.exp(_log_binomials(n_leaves))
     norms = (np.abs(shells) ** 2 * counts).sum(axis=(1, 2))
     if np.max(np.abs(norms - 1.0)) > _NORM_TOLERANCE:
@@ -116,12 +86,6 @@ def _check_normalised(shells: np.ndarray, n_leaves: int) -> None:
 
 
 class _ConditionBatch:
-    """Pytree and selection support for encoders batched over conditions.
-
-    Subclasses list their per-condition arrays in ``_data_fields``, each with a
-    leading condition axis, and their static attributes in ``_meta_fields``.
-    """
-
     _data_fields: ClassVar[tuple[str, ...]]
     _meta_fields: ClassVar[tuple[str, ...]] = ()
 
@@ -169,17 +133,7 @@ class _ConditionBatch:
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, init=False)
 class ParityEncoder(_ConditionBatch):
-    """Parity-constrained encoder built from ``RX(t)`` and a CNOT star.
-
-    ``angles`` is ``(n_conditions,)``.  Before the model's Hadamard layer the
-    circuit applies ``RX(t)`` to each leaf and a CNOT from each leaf to the
-    root, so the post-Hadamard leaves are independent with
-    ``P(1) = sin(t/2)**2`` and the root holds their parity.  The amplitude is
-    ``cos(t/2)**(n-1-w) (-i sin(t/2))**w`` on even-parity strings with leaf
-    weight ``w``, and zero elsewhere.  Every reference string therefore has
-    even parity, so the model output is invariant under a global bit flip.  The
-    closed form needs no shell table, so this encoder has no register limit.
-    """
+    """Parity-constrained encoder built from ``RX(t)`` and a CNOT star."""
 
     angles: jnp.ndarray
     width: int
@@ -209,13 +163,7 @@ class ParityEncoder(_ConditionBatch):
         return jnp.concatenate([leaves, root], axis=-1)
 
     def amplitude_ratios(self, samples: jnp.ndarray, masks: jnp.ndarray) -> jnp.ndarray:
-        """Return ``(n_conditions, n_samples, n_masks)`` ratios.
-
-        A mask that flips ``d`` more leaves from 0 to 1 than from 1 to 0 has
-        ratio ``(-i tan(t/2))**d``, and odd-weight masks leave the support.
-        The base is inverted when ``|tan(t/2)| > 1`` so that powers of large
-        registers stay bounded.
-        """
+        """Return ``(n_conditions, n_samples, n_masks)`` ratios."""
         odd = jnp.mod(jnp.sum(masks, axis=-1), 2.0) == 1.0
         leaf_masks = masks[:, :-1]
         delta = jnp.sum(leaf_masks, axis=-1)[None, None, :] - 2.0 * jnp.einsum(
@@ -251,11 +199,7 @@ class ParityEncoder(_ConditionBatch):
         return jnp.asarray(np.where(even[None, :], amplitudes, 0.0j))
 
     def preparation(self, condition: int) -> Callable[[], None]:
-        """Return a callable queuing ``RX``, the CNOT star and a Hadamard layer.
-
-        The trailing Hadamards make the queued state ``|phi(c)>``, so the
-        model's own Hadamard layer returns the ``RX``--CNOT state.
-        """
+        """Return a callable queuing ``RX``, the CNOT star and a Hadamard layer."""
         self._check_condition(condition)
         import pennylane as qml
 
@@ -273,12 +217,6 @@ class ParityEncoder(_ConditionBatch):
 
 
 class _ShellEncoder(_ConditionBatch):
-    """Encoder whose amplitudes are indexed by root bit and leaf weight.
-
-    ``shells`` is ``(n_conditions, roots, n_leaves + 1)``.  With two roots the
-    last qubit is the root.  With one root every qubit is a leaf.
-    """
-
     shells: jnp.ndarray
 
     @property
@@ -295,11 +233,7 @@ class _ShellEncoder(_ConditionBatch):
         return self._n_leaves + int(self._rooted)
 
     def sample(self, key: jax.Array, n_samples: int) -> jnp.ndarray:
-        """Draw ``(n_conditions, n_samples, n_qubits)`` bitstrings.
-
-        A shell is drawn from its total probability, and then a uniformly
-        random set of leaves with that weight is set to one.
-        """
+        """Draw ``(n_conditions, n_samples, n_qubits)`` bitstrings."""
         key_shell, key_leaves = jax.random.split(key)
         n_leaves = self._n_leaves
         law = jnp.abs(self.shells) ** 2
@@ -361,22 +295,7 @@ class _ShellEncoder(_ConditionBatch):
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, init=False)
 class TwistedParityEncoder(_ShellEncoder):
-    """Parity encoder preceded by a one-axis twist and a turn of the leaves.
-
-    ``angles`` and ``twists`` are ``(n_conditions,)``.  With ``m = n - 1``
-    leaves and their collective spin ``J``, the input state is::
-
-        P(t) R_x(turn)^{(x) m} T(mu) |+>^n,
-        T(mu) = exp[-i (mu / m) sum_{i<j<n} Z_i Z_j],
-        P(t) = exp[-i (t / 2) sum_{i<n} Z_i Z_n].
-
-    The twist and the collective turn ``exp(-i turn J_x)`` form the
-    one-axis-twisting spin-squeezing protocol of Kitagawa and Ueda, and
-    ``P(t)`` is the leaf--root coupling of :class:`ParityEncoder`.  At
-    ``mu = 0`` the state is the parity encoder's up to a global phase.
-    Every factor commutes with ``X^n``, so the reference has even parity, and
-    the squeeze makes the input probabilities depend on the condition.
-    """
+    """Parity encoder preceded by a one-axis twist and a turn of the leaves."""
 
     angles: jnp.ndarray
     twists: jnp.ndarray
@@ -415,12 +334,10 @@ class TwistedParityEncoder(_ShellEncoder):
         n: int,
         turn: float,
     ) -> np.ndarray:
-        """Return input amplitudes indexed by ``(condition, root bit, leaf weight)``."""
         leaves = n - 1
         weight = np.arange(leaves + 1)
         norm = np.sqrt([comb(leaves, w) for w in weight])
         jz, jx = _collective_spin(leaves)
-        # sum_{i<j} Z_i Z_j = 2 J_z^2 - m/2 is diagonal in the Dicke basis.
         pairs = 2.0 * np.diag(jz).real ** 2 - leaves / 2
         eigenvalues, eigenvectors = np.linalg.eigh(jx)
         rotation = (eigenvectors * np.exp(-1j * turn * eigenvalues)) @ (
@@ -438,14 +355,12 @@ class TwistedParityEncoder(_ShellEncoder):
 
     @staticmethod
     def _shells(inputs: np.ndarray, n: int) -> np.ndarray:
-        """Apply ``H^n`` to an input table and zero the odd-parity shells."""
         leaves = inputs @ _krawtchouk(n - 1).T / 2 ** ((n - 1) / 2)
         shells = np.stack(
             [leaves[:, 0] + leaves[:, 1], leaves[:, 0] - leaves[:, 1]],
             axis=1,
         ) / np.sqrt(2.0)
         _check_normalised(shells, n - 1)
-        # X^n invariance makes the odd-parity amplitudes exactly zero.
         parity = (np.arange(2)[:, None] + np.arange(n)[None, :]) % 2
         return np.where(parity[None] == 1, 0.0, shells)
 
@@ -476,15 +391,7 @@ class TwistedParityEncoder(_ShellEncoder):
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, init=False)
 class CollectivePhaseEncoder(_ShellEncoder):
-    """Phases linear and quadratic in the collective spin on ``|+>^n``.
-
-    ``linear`` and ``quadratic`` are ``(n_conditions,)`` coefficients ``a`` and
-    ``b`` of the input state ``exp[-i (a J_z + b J_z^2)] |+>^n``, where
-    ``J_z = sum_j Z_j / 2``.  The input probabilities are uniform, but the
-    phases make the reference magnitudes depend on the condition, so the
-    conditioning cannot be absorbed into the model's diagonal.  At
-    ``a = b = 0`` the reference is exactly ``|0...0>``.
-    """
+    """Phases linear and quadratic in the collective spin on ``|+>^n``."""
 
     linear: jnp.ndarray
     quadratic: jnp.ndarray
@@ -509,7 +416,6 @@ class CollectivePhaseEncoder(_ShellEncoder):
             -1j * (first[:, None] * spin + second[:, None] * spin**2),
         ) / 2 ** (n / 2)
         shells = inputs @ _krawtchouk(n).T / 2 ** (n / 2)
-        # Pin the exact support of |+>^n instead of keeping rounding noise.
         uniform = (first == 0.0) & (second == 0.0)
         shells[uniform] = 0.0
         shells[uniform, 0] = 1.0
@@ -520,11 +426,7 @@ class CollectivePhaseEncoder(_ShellEncoder):
         object.__setattr__(self, "shells", jnp.asarray(shells))
 
     def preparation(self, condition: int) -> Callable[[], None]:
-        """Return a callable queuing ``H``, ``RZ`` and all-pairs ``IsingZZ``.
-
-        ``exp(-i b J_z^2)`` is ``IsingZZ(b)`` on every pair times the global
-        phase ``exp(-i b n / 4)``, which is queued too so the state is exact.
-        """
+        """Return a callable queuing ``H``, ``RZ`` and all-pairs ``IsingZZ``."""
         self._check_condition(condition)
         import pennylane as qml
 
@@ -547,25 +449,7 @@ class CollectivePhaseEncoder(_ShellEncoder):
 @partial(jax.tree_util.register_dataclass, data_fields=[], meta_fields=["n_qubits"])
 @dataclass(frozen=True)
 class SpinSymmetricEncoder:
-    """The spin-symmetric input ``(|0...0> + |1...1>)/sqrt(2)``, one condition.
-
-    This is the initial state of IQPopt's ``spin_sym`` option (Armengol
-    et al., arXiv:2503.02934, used there for the 2D Ising data), which applies
-    ``PauliRot(pi/2, "Y" + "X" * (n - 1))`` before the Hadamard layer.  The
-    post-Hadamard amplitude is ``2**((1 - n)/2)`` on even-weight strings and
-    zero on odd ones, so samples are uniform over even weights, an even-weight
-    mask has ratio one and an odd-weight mask ratio zero: the model output is
-    invariant under a global bit flip, and odd-weight expectations vanish.
-    IQPopt instead samples every string uniformly and weights each sample by
-    ``2 - |a| mod 2 - 2 (|z| mod 2)``; both estimators are unbiased for the
-    same expectations, but not equally noisy.  For an even mask with mean
-    ``mu`` and ``E[cos^2]`` over even strings, the per-sample variance is
-    ``E[cos^2] - mu^2`` here and ``2 E[cos^2] - mu^2`` in IQPopt, so ``S``
-    samples here are worth about ``2 S`` there; an odd mask is exactly zero
-    here and noisy in IQPopt, and masks drawn with odd weight spend part of
-    ``R`` on moments that are zero.  The encoder has no array leaves, so it
-    always has one condition.
-    """
+    """The spin-symmetric input ``(|0...0> + |1...1>)/sqrt(2)``, one condition."""
 
     n_qubits: int
 

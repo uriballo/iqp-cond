@@ -1,10 +1,4 @@
-"""The encoder contract shared by every encoder family.
-
-:class:`Encoder` is the structural protocol that training, simulation and
-verification depend on.  :class:`ExactEncoder` adds the optional exact state
-used by small-system checks.  Helpers shared between encoder families live
-here too, so implementation modules never import from each other.
-"""
+"""The encoder contract shared by every encoder family."""
 
 from __future__ import annotations
 
@@ -26,22 +20,7 @@ __all__ = [
 
 @runtime_checkable
 class Encoder(Protocol):
-    """A condition-parameterised encoder evaluated over a batch of conditions.
-
-    Shapes are ``C`` conditions, ``S`` samples, ``R`` masks, ``n`` qubits.
-    The loss, trainer and :func:`~iqp_cond.check_encoder` require a JAX
-    pytree whose array leaves all carry the leading condition axis: row ``c``
-    of every leaf is condition ``c``.  Indexing those rows restricts the
-    encoder to one condition, which vectorizes the loss over conditions and
-    picks the condition inside a compiled update.  ``n_conditions`` must
-    therefore follow the leaves' leading axis rather than a stored value, and
-    rebuilding the pytree from traced leaves must not check their values.  A
-    single-condition encoder may have no array leaves.
-
-    The preparation callable runs inside a PennyLane queuing context while a
-    circuit is built and may queue any PennyLane operation; training never
-    calls it.
-    """
+    """A condition-parameterised encoder evaluated over a batch of conditions."""
 
     @property
     def n_conditions(self) -> int:
@@ -55,11 +34,7 @@ class Encoder(Protocol):
         """Draw ``(C, S, n)`` bitstrings distributed as ``|psi_c(z)|^2``."""
 
     def amplitude_ratios(self, samples: jnp.ndarray, masks: jnp.ndarray) -> jnp.ndarray:
-        """Return ``(C, S, R)`` ratios ``psi_c(z xor a) / psi_c(z)``.
-
-        Values where ``psi_c(z)`` vanishes are unspecified: the estimator
-        samples ``z`` from ``|psi_c(z)|**2``, so it never queries them.
-        """
+        """Return ``(C, S, R)`` ratios ``psi_c(z xor a) / psi_c(z)``."""
 
     def preparation(self, condition: int) -> Callable[[], None]:
         """Return a callable queuing ``|phi(condition)>`` before ``H^n``."""
@@ -67,11 +42,7 @@ class Encoder(Protocol):
 
 @runtime_checkable
 class ExactEncoder(Encoder, Protocol):
-    """A training encoder that can also materialise its exact post-Hadamard state.
-
-    Required only for small-system exact checks (the full ``2**n`` state and the
-    ratio-identity tests); training and simulation never call it.
-    """
+    """A training encoder that can also materialise its exact post-Hadamard state."""
 
     def post_hadamard_amplitudes(self) -> jnp.ndarray:
         """Return normalised ``(C, 2**n)`` amplitudes ``<z|H^n|phi(c)>``."""
@@ -79,16 +50,12 @@ class ExactEncoder(Encoder, Protocol):
 
 @runtime_checkable
 class _PolarRatioEncoder(Protocol):
-    """Internal log-polar fast path for encoders with complex amplitude ratios."""
-
     def _log_polar_ratios(
         self, samples: jnp.ndarray, masks: jnp.ndarray
-    ) -> tuple[jnp.ndarray, jnp.ndarray] | None:
-        """Return ``(log_magnitudes, arguments)`` when complex, or ``None``."""
+    ) -> tuple[jnp.ndarray, jnp.ndarray] | None: ...
 
 
 def _safe_ratio(numerator: jnp.ndarray, denominator: jnp.ndarray) -> jnp.ndarray:
-    """Divide, mapping division by zero to zero."""
     return jnp.where(denominator != 0.0, numerator / denominator, 0.0)
 
 
@@ -114,20 +81,10 @@ def check_condition_pytree(encoder: Encoder) -> None:
 
 
 def select_condition(encoder: Encoder, condition: int | jax.Array) -> Encoder:
-    """Return ``encoder`` restricted to ``condition``, which may be traced.
-
-    Every leaf keeps a size-1 condition axis, so the result is an encoder over
-    one condition.  A traced index is not bounds-checked.
-    """
+    """Return ``encoder`` restricted to ``condition``, which may be traced."""
     return jax.tree_util.tree_map(lambda leaf: leaf[condition][None], encoder)
 
 
 def condition_rows(encoder: Encoder) -> Encoder:
-    """Return ``encoder`` with a size-1 axis after the leading condition axis.
-
-    Mapping over the leading axis then hands every condition the encoder
-    :func:`select_condition` would return, so the conditions run as one
-    vectorized program.  Callers validate the encoder at their seam with
-    :func:`check_condition_pytree`.
-    """
+    """Return ``encoder`` with a size-1 axis after the leading condition axis."""
     return jax.tree_util.tree_map(lambda leaf: leaf[:, None], encoder)

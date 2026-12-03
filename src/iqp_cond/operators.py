@@ -1,12 +1,4 @@
-"""Fourier-mask law, JAX sampler, and compressed operator banks.
-
-Under bandwidth ``sigma`` the Hamming-RBF kernel's masks set each bit with
-probability ``p = (1 - exp(-1/(2 sigma^2))) / 2``; a length-``n`` vector of
-bandwidths gives the anisotropic kernel
-``exp(-sum_i [x_i != y_i] / (2 sigma_i^2))``, with bit ``i`` set with its own
-``p_i``.  Draws exclude the identity mask, which contributes nothing to the
-MMD, and fold the remaining mass into the weights.
-"""
+"""Fourier-mask law, JAX sampler, and compressed operator banks."""
 
 from __future__ import annotations
 
@@ -32,19 +24,7 @@ def expected_mean_weight_sigmas(
     n_visible: int,
     targets: Sequence[float] | None = None,
 ) -> tuple[float, ...]:
-    """Return bandwidths whose mask law targets the given mean weight.
-
-    The mean mask weight under bandwidth ``sigma`` is ``E[K] = n p_sigma`` with
-    ``p_sigma = (1 - exp(-1/(2 sigma**2))) / 2``, so a mean-weight target ``K``
-    inverts to ``sigma = [-2 log(1 - 2K/n)]**-1/2``.  The library default
-    targets ``(2, n/4, 0.49 n)``, a low-order band, a mid band at a quarter of
-    the register, and a band just inside the high-mean-weight limit.
-
-    No bandwidth reaches ``K = n/2``, because ``p_sigma < 1/2`` strictly;
-    equality holds only in the degenerate ``sigma -> 0`` limit.  Every target
-    is therefore capped at ``0.49 n``.  The cap matters for narrow registers
-    where ``2`` would otherwise exceed ``n/2``.
-    """
+    """Return bandwidths whose mask law targets the given mean weight."""
     if n_visible < 1:
         raise ValueError("n_visible must be positive")
     if targets is None:
@@ -60,21 +40,18 @@ def expected_mean_weight_sigmas(
 
 
 def _valid_bandwidth(sigma, n_visible: int) -> bool:
-    """A positive, finite scalar or length-``n_visible`` vector."""
     values = np.asarray(sigma, dtype=np.float64)
     shape_ok = values.ndim == 0 or values.shape == (n_visible,)
     return bool(shape_ok and np.all(np.isfinite(values)) and np.all(values > 0.0))
 
 
 def _bandwidth(sigma) -> float | tuple[float, ...]:
-    """A bandwidth as a hashable float or tuple of floats."""
     if np.ndim(sigma) == 1:
         return tuple(float(value) for value in sigma)
     return float(sigma)
 
 
 def _first_bit_cdf(p: np.ndarray) -> tuple[np.ndarray, float]:
-    """CDF of a nonidentity mask's first set bit, and the nonidentity mass."""
     lead = np.concatenate([[1.0], np.cumprod(1.0 - p)[:-1]])
     first = p * lead
     mass = float(np.sum(first))
@@ -88,7 +65,6 @@ def mmd_operator_probability(sigma: float | jnp.ndarray) -> jnp.ndarray:
 
 
 def _mask_probability(sigma: float) -> float:
-    """Scalar mask probability for the host-side bank path."""
     return (1.0 - math.exp(-1.0 / (2.0 * sigma * sigma))) / 2.0
 
 
@@ -98,22 +74,9 @@ def sample_nonidentity_masks_jax(
     n_visible: int,
     sigma: float | jax.Array,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Draw ``n_observables`` nonidentity masks from the Hamming-RBF mask law, in JAX.
-
-    The draw is exact and loop-free.  The sampler draws the Hamming weight from
-    ``Binomial(n, p)`` conditioned on ``k >= 1`` by inverse CDF, and builds a
-    uniformly random ``k``-subset from one order statistic of ``n`` uniforms.
-    Shapes are static, so the sampler is safe inside a jitted training step.
-
-    Returns ``(masks, weights)`` with ``masks`` of shape ``(n_observables, n_visible)``
-    and constant weights summing to the nonidentity mass ``1 - (1 - p)**n``.  A
-    length-``n_visible`` ``sigma`` draws bit ``i`` with probability ``p_i``:
-    the first set bit by inverse CDF, the later bits independently, with
-    weights summing to ``1 - prod (1 - p_i)``.
-    """
+    """Draw ``n_observables`` nonidentity masks from the Hamming-RBF mask law in JAX."""
     if n_observables < 1 or n_visible < 1:
         raise ValueError("n_observables and n_visible must be positive")
-    # A traced sigma, as in the trainer's shared step, is validated upstream.
     if not isinstance(sigma, jax.core.Tracer) and not _valid_bandwidth(
         sigma, n_visible
     ):
@@ -160,7 +123,6 @@ def sample_nonidentity_masks_jax(
 
 
 def _conditional_weight_cdf(n_qubits: int, sigma: float) -> np.ndarray:
-    """CDF of the Hamming weight conditioned on ``k >= 1``."""
     p = _mask_probability(sigma)
     k = np.arange(n_qubits + 1, dtype=np.float64)
     log_binomial = np.asarray(
@@ -184,7 +146,6 @@ def _sample_nonidentity_codes(
     sigma: float,
     n_conditions: int,
 ) -> np.ndarray:
-    """Draw nonidentity masks for every condition as little-endian int64 codes."""
     cdf = _conditional_weight_cdf(n_qubits, sigma)
     powers = 1 << np.arange(n_qubits, dtype=np.int64)
     weights = (
@@ -213,7 +174,6 @@ def _sample_nonidentity_codes_vector(
     p: np.ndarray,
     n_conditions: int,
 ) -> np.ndarray:
-    """Per-qubit counterpart of :func:`_sample_nonidentity_codes`."""
     n_qubits = p.size
     cdf, _ = _first_bit_cdf(p)
     first = np.minimum(
@@ -231,7 +191,6 @@ def _compress_codes(
     codes: np.ndarray,
     n_qubits: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Group-wise unique codes with counts: ``(groups, codes, counts)``."""
     n_conditions, n_observables = codes.shape
     groups = np.repeat(np.arange(n_conditions, dtype=np.int64), n_observables)
     keys = (groups << np.int64(n_qubits)) | codes.ravel()
@@ -244,7 +203,6 @@ def _compress_codes(
 
 
 def _decode_codes(codes: np.ndarray, n_qubits: int) -> np.ndarray:
-    """Expand little-endian integer codes back into 0/1 mask rows."""
     return ((codes[:, None] >> np.arange(n_qubits, dtype=np.int64)) & 1).astype(
         np.int32
     )
@@ -252,20 +210,7 @@ def _decode_codes(codes: np.ndarray, n_qubits: int) -> np.ndarray:
 
 @dataclass(frozen=True)
 class OperatorBank:
-    """Compressed Fourier-mask bank, one entry per (bandwidth, condition).
-
-    ``masks`` has shape ``(n_bandwidths, n_conditions, n_masks, n_visible)`` and
-    ``weights`` the matching ``(n_bandwidths, n_conditions, n_masks)``; each
-    weight is ``q_nonidentity * count / n_observables``, so one entry's weights
-    sum to the nonidentity mass.  Rows past an entry's distinct-mask count are
-    padding, a zero mask with a zero weight that contributes nothing to the
-    weighted sum.
-
-    ``widths`` gives the mask-axis width evaluated for each bandwidth, so a
-    bandwidth with large sigma and small effective support does not evaluate
-    the width of the widest one.  An empty tuple means every bandwidth is
-    evaluated at the full padded ``n_masks``.
-    """
+    """Compressed Fourier-mask bank, one entry per (bandwidth, condition)."""
 
     sigmas: tuple[float | tuple[float, ...], ...]
     masks: jnp.ndarray
@@ -276,8 +221,6 @@ class OperatorBank:
     widths: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        # Check only static properties. JAX reconstructs this dataclass while
-        # tracing a bank argument, where any Python-level value test would fail.
         if self.masks.ndim != 4 or self.weights.ndim != 3:
             raise ValueError(
                 "masks must be (n_bandwidths, n_conditions, n_masks, n_visible) "
@@ -349,7 +292,6 @@ def _draw_batched(
     n_conditions: int,
     n_visible: int,
 ) -> list[list[tuple[np.ndarray, np.ndarray]]]:
-    """Draw every (bandwidth, condition) entry with fast int64 code compression."""
     drawn: list[list[tuple[np.ndarray, np.ndarray]]] = []
     for sigma in sigmas:
         if np.ndim(sigma) == 1:
@@ -386,7 +328,6 @@ def _draw_wide(
     n_visible: int,
     seed: int,
 ) -> list[list[tuple[np.ndarray, np.ndarray]]]:
-    """Wide-register fallback when ``(group, mask)`` exceeds 62 bits."""
     keys = jax.random.split(jax.random.PRNGKey(seed), len(sigmas) * n_conditions)
     keys = keys.reshape((len(sigmas), n_conditions, *keys.shape[1:]))
     drawn: list[list[tuple[np.ndarray, np.ndarray]]] = []
@@ -424,12 +365,7 @@ def operator_bank(
     n_visible: int,
     seed: int,
 ) -> OperatorBank:
-    """Draw a compressed operator bank for every (bandwidth, condition).
-
-    Draws ``n_observables`` nonidentity masks per entry, collapses duplicates
-    to empirical multiplicities, and pads each entry to the widest bandwidth
-    while recording per-bandwidth evaluation ``widths``.
-    """
+    """Draw a compressed operator bank for every (bandwidth, condition)."""
     if not sigmas:
         raise ValueError("sigmas must not be empty")
     if n_observables < 1:

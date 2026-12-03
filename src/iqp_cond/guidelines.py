@@ -1,10 +1,4 @@
-"""Reference samples and observables per training cell, from data and kernel.
-
-Each update draws one (condition, bandwidth) cell; :func:`guideline` sets its
-reference samples to ``S = N``, the condition's training rows, and its
-observables to ``R = ceil(C)``, at least 2, with ``C`` the Gram constant of
-:func:`gram_constants`.
-"""
+"""Reference samples and observables per training cell, from data and kernel."""
 
 from __future__ import annotations
 
@@ -29,15 +23,6 @@ _ENUMERATED_QUBITS = 20
 def _drawn_constant(
     rows: np.ndarray, sigma, masks: np.ndarray, block: int = 4096
 ) -> float:
-    """``C`` from the rows' Gram matrix (pairs) and drawn masks (single observables).
-
-    Averaged over pairs of observables at their weights, ``Cov(chi_a, chi_b)^2``
-    is the mean squared entry of the centred Gram matrix of the rows, so the
-    denominator is exact.  The kernel of the nonidentity law is
-    ``(prod_i (1 - 2 p_i)^[x_i != y_i] - prod_i (1 - p_i)) / (1 - prod_i (1 - p_i))``,
-    evaluated ``block`` rows at a time.  Only the numerator, a mean of numbers
-    in ``[0, 1]``, uses the drawn ``masks``.
-    """
     n_rows, n = rows.shape
     p = np.broadcast_to(
         np.asarray(mmd_operator_probability(sigma), dtype=np.float64), (n,)
@@ -56,7 +41,7 @@ def _drawn_constant(
         gram = (np.exp(log_kernel) - identity) / (1.0 - identity)
         row_sums[lo : lo + block] = gram.sum(1)
         squares += float(np.sum(gram**2))
-    # ||H K H||_F^2 with H the centring matrix, from the sums of K and K^2.
+    # ||H K H||_F^2 from the row sums of K and the sum of K^2, without forming H K H.
     centred = (
         squares - 2.0 / n_rows * np.sum(row_sums**2) + row_sums.sum() ** 2 / n_rows**2
     )
@@ -65,17 +50,12 @@ def _drawn_constant(
 
 
 def _exact_constant(rows: np.ndarray, sigma) -> float:
-    """``C`` over every nonidentity mask at its weight under ``sigma``.
-
-    With ``t`` the parity means, ``Cov(chi_a, chi_b) = t_{a^b} - t_a t_b``, so
-    both expectations are XOR convolutions, computed by Walsh-Hadamard
-    transforms in ``O(n 2^n)``.
-    """
     n = rows.shape[1]
 
     def walsh(values):
         return 2 ** (n / 2) * np.asarray(walsh_hadamard(jnp.asarray(values), n))
 
+    # Covariances are XOR convolutions of parity means, done by Walsh-Hadamard.
     def xor_convolution(f, g):
         return walsh(walsh(f) * walsh(g)) / 2**n
 
@@ -103,23 +83,7 @@ def gram_constants(
     n_draws: int = 512,
     seed: int = 0,
 ) -> np.ndarray:
-    """Return the Gram constant ``C`` for every (condition, bandwidth) cell.
-
-    ``C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]``, with ``a``
-    and ``b`` independent masks from the bandwidth's law,
-    ``chi_a(x) = (-1)^(a.x)``, and the moments over the condition's training
-    rows.  ``C / R`` is the expected relative squared Frobenius error of the
-    rows' centred kernel Gram matrix rebuilt from ``R`` observables.
-
-    ``training_targets`` are the raw rows :func:`iqp_cond.train` takes,
-    ``(conditions, examples, visible qubits)``, and ``sigmas`` the bandwidths,
-    scalars or per-qubit vectors as in :class:`iqp_cond.TrainingConfig`.  Up to
-    20 visible qubits every observable is enumerated with its weight.  Above,
-    the pair average comes from the rows' centred Gram matrix, exactly, and the
-    single-observable average from ``n_draws`` observables drawn from the
-    trainer's mask law with ``seed``.  The result has shape
-    ``(conditions, bandwidths)``.
-    """
+    """Return the Gram constant ``C`` for every (condition, bandwidth) cell."""
     targets = np.asarray(training_targets, dtype=np.float64)
     if targets.ndim != 3:
         raise ValueError("training_targets must be rank three")
@@ -146,20 +110,7 @@ def guideline(
     *,
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the reference samples and observables :func:`iqp_cond.train` uses.
-
-    Both arrays have shape ``(conditions, bandwidths)``, for the bandwidths
-    ``config`` resolves, as ``(n_reference_samples, n_observables)``.  The
-    reference samples are the condition's number of training rows and the
-    observables ``ceil(C)``, at least 2, with ``C`` from
-    :func:`gram_constants`.  An integer ``config.n_reference_samples`` or
-    ``config.n_observables`` replaces the guideline's value in every cell.
-
-    A cell whose ``C`` reaches half its ``N`` warns.  For data that are pure
-    sampling noise ``C + 1`` is about ``N``, so ``C >= N / 2`` is a heuristic
-    for a bandwidth that mostly sees the noise of the finite sample; it only
-    triggers the warning and does not change the observables.
-    """
+    """Return the reference samples and observables :func:`iqp_cond.train` uses."""
     targets = np.asarray(training_targets, dtype=np.float64)
     n_conditions, n_rows, n_visible = targets.shape
     sigmas = config.resolved_sigmas(n_visible)

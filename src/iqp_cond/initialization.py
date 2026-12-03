@@ -1,11 +1,4 @@
-"""Parameter initialization from observed data statistics.
-
-The one-body phases come from the observed marginals and the two-body phases
-from the observed covariance; both are classical statistics of the training
-sample.  The initializer leaves rows of any other weight at zero.  The
-ancilla-supported parameters have no data to learn from, so they come from
-small seeded noise instead.
-"""
+"""Parameter initialization from observed data statistics."""
 
 from __future__ import annotations
 
@@ -36,24 +29,7 @@ def parameters_from_data(
     scale: float | None = None,
     seed: int = 0,
 ) -> np.ndarray:
-    """Initialize one- and two-body IQP parameters from binary observations.
-
-    ``data`` carries only visible-qubit observations, one column per visible
-    qubit; ``n_visible`` says how many of the generator columns those are, and
-    defaults to the data width.  When the generator bank is wider than the
-    data, the remaining columns are ancillas, and the function draws their
-    parameters from a seeded Gaussian of width ``0.01/sqrt(P)`` so ancilla
-    blocks start near zero without being exactly symmetric.
-
-    One-body rows use ``arcsin(sqrt(mean))``.  For two-body rows, the function
-    scales the population covariance, with ``bias=True``, of the ``{-1,+1}``
-    representation by ``pi`` and by ``scale / max_abs_cov``.  With
-    ``scale=None`` it uses the default heuristic
-    ``sqrt(2*n_features/sum(cov**2))*max_abs_cov/pi``.  It fixes rows of other
-    weights at zero.  It also fixes two-body rows at zero when every visible
-    pair covariance is exactly zero, because the prescription has no observed
-    covariance to scale by.
-    """
+    """Initialize one- and two-body IQP parameters from binary observations."""
     values = np.asarray(data)
     rows = np.asarray(generators)
     if values.ndim != 2 or values.shape[0] == 0:
@@ -80,8 +56,6 @@ def parameters_from_data(
     means = np.mean(values, axis=0)
     has_two_body = bool(np.any(np.sum(visible_rows, axis=1) == 2))
     max_abs_cov = float(np.max(np.abs(off_diagonal))) if has_two_body else 0.0
-    # With every visible pair exactly uncorrelated there is no covariance to
-    # normalize by, so the two-body phases stay zero.
     if has_two_body and max_abs_cov > 0.0:
         if scale is None:
             cov_sq_sum = float(np.sum(off_diagonal**2))
