@@ -341,20 +341,23 @@ def test_built_in_angle_encoder_passes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("build", "gates"),
+    ("build", "gates", "max_ratio_error"),
     [
-        (lambda: LayeredEncoder(ANGLES), ("CNOT", "RY")),
+        (lambda: LayeredEncoder(ANGLES), ("CNOT", "RY"), 0.0),
         (
             lambda: LayeredEncoder(LAYERED, axes=("XYXY", "YZYX")),
             ("CNOT", "RX", "RY", "RZ"),
+            1e-9,
         ),
         (
             lambda: LayeredEncoder(ANGLES, native_gates=True),
             ("CNOT", "CZ", "Hadamard", "RY"),
+            1e-9,
         ),
         (
             lambda: StatePrepEncoder(np.array([[0.8, 0.6], [0.3, np.sqrt(1 - 0.09)]])),
             ("CZ", "StatePrep"),
+            1e-9,
         ),
         (
             lambda: TemplateEncoder(
@@ -363,15 +366,18 @@ def test_built_in_angle_encoder_passes() -> None:
                 )
             ),
             ("StronglyEntanglingLayers",),
+            1e-9,
         ),
     ],
     ids=["entangled", "complex", "native-gates", "state-prep", "template"],
 )
-def test_custom_encoder_passes(build, gates: tuple[str, ...]) -> None:
+def test_custom_encoder_passes(
+    build, gates: tuple[str, ...], max_ratio_error: float
+) -> None:
     encoder = build()
     report = report_for(encoder)
     assert report.ok, report.summary()
-    assert report.ratio_error < 1e-9
+    assert report.ratio_error <= max_ratio_error
     assert report.preparation_repeat_error == 0.0
     assert report.exact_state_error is None
     assert report.preparation_gates == gates
