@@ -28,43 +28,6 @@ def random_parameters(n_parameters: int, seed: int) -> np.ndarray:
     return np.asarray(rng.normal(0.0, scale, n_parameters), dtype=np.float64)
 
 
-def _data_parameters(
-    data: np.ndarray,
-    rows: np.ndarray,
-    scale: float | None,
-) -> np.ndarray:
-    """One- and two-body phases from binary observations (zero elsewhere).
-
-    The prescription normalizes by the largest observed pair covariance.  If
-    every visible pair is exactly uncorrelated, no pair covariance is nonzero
-    to normalize by, so the two-body phases stay zero.
-    """
-    n_features = data.shape[1]
-    signed = 2.0 * data - 1.0
-    covariance = np.cov(signed, rowvar=False, bias=True)
-    covariance = np.atleast_2d(covariance)
-    off_diagonal = covariance.copy()
-    np.fill_diagonal(off_diagonal, 0.0)
-    result = np.zeros(rows.shape[0], dtype=np.float64)
-    means = np.mean(data, axis=0)
-    has_two_body = bool(np.any(np.sum(rows, axis=1) == 2))
-    max_abs_cov = float(np.max(np.abs(off_diagonal))) if has_two_body else 0.0
-    if has_two_body and max_abs_cov > 0.0:
-        if scale is None:
-            cov_sq_sum = float(np.sum(off_diagonal**2))
-            scale = np.sqrt(2.0 * n_features / cov_sq_sum) * max_abs_cov / np.pi
-    else:
-        scale = None
-    for index, row in enumerate(rows):
-        weight = int(np.sum(row))
-        if weight == 1:
-            result[index] = np.arcsin(np.sqrt(means[np.flatnonzero(row)[0]]))
-        elif weight == 2 and scale is not None:
-            left, right = np.flatnonzero(row)
-            result[index] = covariance[left, right] * scale * np.pi / max_abs_cov
-    return result
-
-
 def parameters_from_data(
     data: np.ndarray,
     generators: np.ndarray,
@@ -110,10 +73,31 @@ def parameters_from_data(
     if scale is not None and (not np.isfinite(scale) or scale < 0):
         raise ValueError("scale must be finite and nonnegative")
 
-    params = _data_parameters(values, rows[:, :n_visible], scale)
+    visible_rows = rows[:, :n_visible]
+    covariance = np.atleast_2d(np.cov(2.0 * values - 1.0, rowvar=False, bias=True))
+    off_diagonal = covariance.copy()
+    np.fill_diagonal(off_diagonal, 0.0)
+    means = np.mean(values, axis=0)
+    has_two_body = bool(np.any(np.sum(visible_rows, axis=1) == 2))
+    max_abs_cov = float(np.max(np.abs(off_diagonal))) if has_two_body else 0.0
+    # With every visible pair exactly uncorrelated there is no covariance to
+    # normalize by, so the two-body phases stay zero.
+    if has_two_body and max_abs_cov > 0.0:
+        if scale is None:
+            cov_sq_sum = float(np.sum(off_diagonal**2))
+            scale = np.sqrt(2.0 * n_visible / cov_sq_sum) * max_abs_cov / np.pi
+    else:
+        scale = None
+    params = np.zeros(rows.shape[0], dtype=np.float64)
+    for index, row in enumerate(visible_rows):
+        weight = int(np.sum(row))
+        if weight == 1:
+            params[index] = np.arcsin(np.sqrt(means[np.flatnonzero(row)[0]]))
+        elif weight == 2 and scale is not None:
+            left, right = np.flatnonzero(row)
+            params[index] = covariance[left, right] * scale * np.pi / max_abs_cov
     if rows.shape[1] > n_visible:
         supports = ancilla_support(rows, n_visible)
         rng = np.random.default_rng(seed)
-        params = params.copy()
         params[supports] = rng.normal(0.0, 0.01 / np.sqrt(params.size), supports.sum())
     return params
