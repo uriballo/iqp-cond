@@ -7,11 +7,6 @@ from the post-Hadamard reference state.  The encoder supplies
 ``psi_c(z) = <z|H^n|phi(c)>``; the diagonal phase bank supplies ``Delta_a f``.
 Both pieces are classically computable, so the estimator is unbiased with
 bounded variance and its parameter gradient is available in closed form.
-
-:func:`estimate_pauli_z` validates static shapes, pads visible-width masks with
-identity on the ancillas, and checks binary values on concrete inputs while
-staying traceable under ``jax.jit``.  It accepts either a random key or
-pre-drawn reference samples, so several mask banks can share one draw.
 """
 
 from __future__ import annotations
@@ -73,24 +68,6 @@ def _validate_binary(name: str, values: jnp.ndarray) -> None:
         return
     if not bool(valid):
         raise ValueError(f"{name} must contain only zeros and ones")
-
-
-def _validate_sources(
-    key: jax.Array | None,
-    samples: jnp.ndarray | None,
-    n_samples: int | None,
-) -> None:
-    if (key is None) == (samples is None):
-        raise ValueError("pass exactly one of key or samples")
-    if key is not None:
-        if n_samples is None:
-            raise ValueError("n_samples is required when sampling from a key")
-        if n_samples < 2:
-            raise ValueError("n_samples must be at least two")
-    elif n_samples is not None and samples is not None:
-        sample_count = samples.shape[0] if samples.ndim == 2 else samples.shape[1]
-        if int(n_samples) != sample_count:
-            raise ValueError("n_samples must match the drawn samples")
 
 
 # Generators of at most this weight build their parities by gathering their
@@ -208,7 +185,6 @@ def _phase_differences(
 
 
 def _trig(phases: jnp.ndarray, arithmetic: _Arithmetic, function) -> jnp.ndarray:
-    """Evaluate ``function`` on the phases and store it in the ``cosines`` format."""
     return arithmetic.round(function(phases), "cosines")
 
 
@@ -217,11 +193,6 @@ def _sample_values(
     phases: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return the per-sample values ``Re[R exp(i Delta f)]``.
-
-    The ratios are rounded to the ``ratios`` format, the cosine and sine to the
-    ``cosines`` format, and the values to the ``statistics`` format.
-    """
     # Re[R exp(i phi)] = Re R cos phi - Im R sin phi, which skips the complex
     # exponential and, for real ratios, the sine and the imaginary part.
     if jnp.iscomplexobj(ratios):
@@ -288,92 +259,11 @@ def _character_samples(
     samples: jnp.ndarray,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return per-sample Pauli-Z character values ``Re[R exp(i Delta f)]``.
-
-    ``flip_parities`` are :func:`_flip_parities` of ``masks``.
-    """
+    """Return the per-sample values ``Re[R exp(i Delta f)]``."""
     phases = _phase_differences(
         params, generators, supports, flip_parities, samples, arithmetic
     )
     return _ratio_sample_values(encoder, samples, masks, phases, arithmetic)
-
-
-def _estimate(
-    params: jnp.ndarray,
-    generators: jnp.ndarray,
-    encoders: Encoder,
-    masks: jnp.ndarray,
-    samples: jnp.ndarray,
-    precision: str | Precision,
-    return_samples: bool,
-    key: jax.Array | None,
-    supports: jnp.ndarray | None,
-) -> ExpectationEstimate:
-    arithmetic = _Arithmetic(precision, key)
-    sample_values = _character_samples(
-        params,
-        generators,
-        supports,
-        encoders,
-        masks,
-        _flip_parities(masks, generators, supports, arithmetic),
-        samples,
-        arithmetic,
-    )
-    if arithmetic.precision.statistics == "fp64":
-        values = jnp.mean(sample_values, axis=1)
-    else:
-        values = arithmetic.round(
-            arithmetic.sum(sample_values, axis=1) / sample_values.shape[1],
-            "statistics",
-        )
-    return ExpectationEstimate(
-        values,
-        int(samples.shape[1]),
-        sample_values if return_samples else None,
-    )
-
-
-def _validate_sample_axes(encoders: Encoder, drawn: jnp.ndarray) -> None:
-    """Reject draws whose condition or qubit axis does not match the encoder.
-
-    A size-1 axis would otherwise broadcast through the encoder and the phase
-    contraction, silently mixing reference states or qubits.
-    """
-    if drawn.shape[0] != encoders.n_conditions:
-        raise ValueError(
-            f"sample condition axis has {drawn.shape[0]} entries but the encoder "
-            f"covers {encoders.n_conditions} conditions",
-        )
-    if drawn.shape[2] != encoders.n_qubits:
-        raise ValueError(
-            f"sample qubit axis has {drawn.shape[2]} entries but the encoder "
-            f"acts on {encoders.n_qubits} qubits",
-        )
-
-
-def _draw(
-    encoders: Encoder,
-    key: jax.Array | None,
-    samples: jnp.ndarray | None,
-    n_samples: int | None,
-) -> jnp.ndarray:
-    if samples is not None:
-        if samples.ndim == 2:
-            if encoders.n_conditions != 1:
-                raise ValueError(
-                    "a rank-two samples draw covers a single condition; pass "
-                    "one reference set per condition with shape "
-                    "(conditions, samples, qubits)",
-                )
-            return samples[None, :, :]
-        if samples.ndim != 3:
-            raise ValueError(
-                "samples must have shape (conditions, samples, qubits)",
-            )
-        return samples
-    assert key is not None and n_samples is not None
-    return encoders.sample(key, n_samples)
 
 
 def estimate_pauli_z(
@@ -412,7 +302,17 @@ def estimate_pauli_z(
     given_generators = generators
     generators = jnp.asarray(generators, dtype=jnp.float64)
     masks = jnp.asarray(masks, dtype=jnp.float64)
-    _validate_sources(key, samples, n_samples)
+    if (key is None) == (samples is None):
+        raise ValueError("pass exactly one of key or samples")
+    if key is not None:
+        if n_samples is None:
+            raise ValueError("n_samples is required when sampling from a key")
+        if n_samples < 2:
+            raise ValueError("n_samples must be at least two")
+    elif n_samples is not None:
+        sample_count = samples.shape[0] if samples.ndim == 2 else samples.shape[1]
+        if int(n_samples) != sample_count:
+            raise ValueError("n_samples must match the drawn samples")
     if generators.ndim != 2:
         raise ValueError("generators must have shape (n_generators, n_qubits)")
     if params.shape != (generators.shape[0],):
@@ -433,17 +333,47 @@ def estimate_pauli_z(
     _validate_binary("generators", generators)
     _validate_binary("masks", masks)
 
-    drawn = _draw(encoders, key, samples, n_samples)
-    _validate_sample_axes(encoders, drawn)
+    if samples is None:
+        drawn = encoders.sample(key, n_samples)
+    elif samples.ndim == 2:
+        if encoders.n_conditions != 1:
+            raise ValueError(
+                "a rank-two samples draw covers a single condition; pass "
+                "one reference set per condition with shape "
+                "(conditions, samples, qubits)",
+            )
+        drawn = samples[None, :, :]
+    elif samples.ndim != 3:
+        raise ValueError("samples must have shape (conditions, samples, qubits)")
+    else:
+        drawn = samples
+    # A size-1 axis would otherwise broadcast through the encoder and the phase
+    # contraction, silently mixing reference states or qubits.
+    if drawn.shape[0] != encoders.n_conditions:
+        raise ValueError(
+            f"sample condition axis has {drawn.shape[0]} entries but the encoder "
+            f"covers {encoders.n_conditions} conditions",
+        )
+    if drawn.shape[2] != encoders.n_qubits:
+        raise ValueError(
+            f"sample qubit axis has {drawn.shape[2]} entries but the encoder "
+            f"acts on {encoders.n_qubits} qubits",
+        )
     _validate_binary("samples", drawn)
-    return _estimate(
-        params,
-        generators,
-        encoders,
-        masks,
-        drawn,
-        precision,
-        return_samples,
-        key,
-        _generator_supports(given_generators),
+
+    supports = _generator_supports(given_generators)
+    arithmetic = _Arithmetic(precision, key)
+    flip_parities = _flip_parities(masks, generators, supports, arithmetic)
+    sample_values = _character_samples(
+        params, generators, supports, encoders, masks, flip_parities, drawn, arithmetic
+    )
+    if arithmetic.precision.statistics == "fp64":
+        values = jnp.mean(sample_values, axis=1)
+    else:
+        values = arithmetic.round(
+            arithmetic.sum(sample_values, axis=1) / sample_values.shape[1],
+            "statistics",
+        )
+    return ExpectationEstimate(
+        values, int(drawn.shape[1]), sample_values if return_samples else None
     )
