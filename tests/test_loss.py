@@ -348,6 +348,39 @@ def test_chunks_match_the_monolithic_objective_and_gradient(
     )
 
 
+@pytest.mark.parametrize("sample_chunk", [96, 128])
+def test_reduced_precision_chunks_keep_the_unchunked_numerics(sample_chunk) -> None:
+    """fp32 chunks change only the summation order, and 32-aligned sample chunks
+    leave the bf16 forward pass bit for bit unchanged."""
+    ansatz, encoders, targets, params = problem(64)
+
+    def evaluate(current, precision, sample_chunk):
+        return mmd(
+            current,
+            ansatz.generators,
+            encoders,
+            targets,
+            jax.random.PRNGKey(8),
+            sigmas=SIGMAS,
+            n_observables=30,
+            n_samples=512,
+            precision=precision,
+            sample_chunk=sample_chunk,
+        )
+
+    def value_and_gradient(precision, chunk):
+        return jax.value_and_grad(lambda p: evaluate(p, precision, chunk).loss)(params)
+
+    chunked, chunked_gradient = value_and_gradient("fp32", sample_chunk)
+    whole, whole_gradient = value_and_gradient("fp32", None)
+    np.testing.assert_allclose(chunked, whole, rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(chunked_gradient, whole_gradient, rtol=0.0, atol=1e-6)
+    np.testing.assert_array_equal(
+        evaluate(params, "bf16", sample_chunk).per_bandwidth_condition,
+        evaluate(params, "bf16", None).per_bandwidth_condition,
+    )
+
+
 def test_chunked_gradient_memory_follows_one_block() -> None:
     """The compiled step holds a few (chunk, generators) blocks, not one per block.
 

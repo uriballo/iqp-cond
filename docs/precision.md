@@ -95,3 +95,5 @@ The element-wise operations compute in float32 between their roundings, as in em
 ## Chunks and rounding
 
 Chunks change rounding only: their sums run in another order, and a format with a per-tensor scale (the formats below 16 bits under `scaling`, and nvfp4) takes that scale over each block, not over the whole tensor. The last block of a chunked scan is padded with copies of the final row, so per-tensor scales see only real values.
+
+For formats below 16 bits the chunk size is part of the numerics: per-tensor amax scales and the `statistics` blocks of 32 are computed per chunk. Results are reproducible for a fixed chunk size. Sample chunks that are multiples of 32 keep a bf16 or fp16 forward pass identical to the unchunked one.
