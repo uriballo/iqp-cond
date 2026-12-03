@@ -288,8 +288,8 @@ def fractional(training):
 INVALID_TRAINING = [
     (lambda m, t, v, a: (m, t[0], v, None), "training_targets must be rank three"),
     (lambda m, t, v, a: (m, t, v[0], None), "validation_targets must be rank three"),
-    (lambda m, t, v, a: (m, t, v[:1], None), "conditions must align"),
-    (lambda m, t, v, a: (m, t, v[:, :, :1], None), "validation targets"),
+    (lambda m, t, v, a: (m, t, v[:1], None), "conditions but validation_targets"),
+    (lambda m, t, v, a: (m, t, v[:, :, :1], None), "but validation_targets have"),
     (lambda m, t, v, a: (m, fractional(t), v, None), "only finite binary values"),
     (lambda m, t, v, a: (m, t[:, :1], v, None), "at least two target samples"),
     (
@@ -306,7 +306,7 @@ INVALID_TRAINING = [
             v,
             None,
         ),
-        "conditions but targets",
+        "conditions but training_targets",
     ),
     (lambda m, t, v, a: (m, t, v, np.zeros(2)), "initial_params must have shape"),
     (

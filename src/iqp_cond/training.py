@@ -172,53 +172,32 @@ def _validate_training_inputs(
         ("training_targets", training_targets),
         ("validation_targets", validation_targets),
     )
-    if any(isinstance(targets, TargetMoments) for _, targets in sources):
-        for name, targets in sources:
-            if not isinstance(targets, TargetMoments):
-                raise ValueError("training and validation targets must both be moments")
-            if targets.bank.n_conditions != model.encoder.n_conditions:
+    moments = [isinstance(targets, TargetMoments) for _, targets in sources]
+    if any(moments) and not all(moments):
+        raise ValueError("training and validation targets must both be moments")
+    for name, targets in sources:
+        if isinstance(targets, TargetMoments):
+            n_conditions, n_visible = targets.bank.n_conditions, targets.bank.n_visible
+        else:
+            if targets.ndim != 3:
+                raise ValueError(f"{name} must be rank three")
+            if not np.isfinite(targets).all() or not np.isin(targets, (0, 1)).all():
                 raise ValueError(
-                    f"model covers {model.encoder.n_conditions} conditions but "
-                    f"{name} have {targets.bank.n_conditions}",
+                    f"{name} must contain only finite binary values 0 and 1"
                 )
-            if targets.bank.n_visible != model.visible:
-                raise ValueError(
-                    f"model declares {model.visible} visible qubits but {name} "
-                    f"have {targets.bank.n_visible}",
-                )
-        check_condition_pytree(model.encoder)
-        return
-    if training_targets.ndim != 3:
-        raise ValueError("training_targets must be rank three")
-    if validation_targets.ndim != 3:
-        raise ValueError("validation_targets must be rank three")
-    for name, values in (
-        ("training_targets", training_targets),
-        ("validation_targets", validation_targets),
-    ):
-        if not np.isfinite(values).all() or not np.isin(values, (0, 1)).all():
+            if targets.shape[1] < 2:
+                raise ValueError("each condition needs at least two target samples")
+            n_conditions, _, n_visible = targets.shape
+        if n_conditions != model.encoder.n_conditions:
             raise ValueError(
-                f"{name} must contain only finite binary values 0 and 1",
+                f"model covers {model.encoder.n_conditions} conditions but {name} "
+                f"have {n_conditions}",
             )
-        if values.shape[1] < 2:
-            raise ValueError("each condition needs at least two target samples")
-    if model.encoder.n_conditions != training_targets.shape[0]:
-        raise ValueError(
-            f"model covers {model.encoder.n_conditions} conditions but targets "
-            f"have {training_targets.shape[0]}",
-        )
-    if training_targets.shape[2] != model.visible:
-        raise ValueError(
-            f"model declares {model.visible} visible qubits but training targets "
-            f"have {training_targets.shape[2]}",
-        )
-    if validation_targets.shape[0] != training_targets.shape[0]:
-        raise ValueError("training and validation conditions must align")
-    if validation_targets.shape[2] != model.visible:
-        raise ValueError(
-            f"model declares {model.visible} visible qubits but validation "
-            f"targets have {validation_targets.shape[2]}",
-        )
+        if n_visible != model.visible:
+            raise ValueError(
+                f"model declares {model.visible} visible qubits but {name} have "
+                f"{n_visible}",
+            )
     check_condition_pytree(model.encoder)
 
 
@@ -269,25 +248,13 @@ def _make_training_steps(
         batch: jax.Array | None,
     ) -> jnp.ndarray:
         encoder = select_condition(encoders, condition)
-        if isinstance(bank, TargetMoments):
-            return _moment_cell_loss(
-                n_samples,
-                n_observables,
-                params,
-                encoder,
-                bank,
-                step,
-                condition,
-                bandwidth,
-            )
-        target_batch = targets[condition, batch[condition]][None]
 
-        def loss(**mask_source: object) -> jnp.ndarray:
+        def loss(targets: jnp.ndarray | TargetMoments, **mask_source) -> jnp.ndarray:
             return mmd(
                 params,
                 model.generators,
                 encoder,
-                target_batch,
+                targets,
                 jax.random.fold_in(random_key, step),
                 **mask_source,
                 n_samples=n_samples,
@@ -297,25 +264,17 @@ def _make_training_steps(
                 observable_chunk=config.observable_chunk,
             ).loss
 
-        if bank is None:
-            return loss(sigmas=(sigmas[bandwidth],), n_observables=n_observables)
-        return jax.lax.switch(
-            bandwidth,
-            [
-                lambda index=index: loss(bank=bank.cell(index, condition))
-                for index in range(bank.n_bandwidths)
-            ],
-        )
+        if isinstance(bank, TargetMoments):
+            pool = bank.bank
+            n_bandwidths = pool.n_bandwidths
 
-    def _moment_cell_loss(
-        n_samples, n_observables, params, encoder, targets, step, condition, bandwidth
-    ):
-        pool = targets.bank
-
-        def cell(index: int) -> jnp.ndarray:
-            width = pool.width(index)
-            moments = targets.moments[index, condition, :width]
-            if config.mask_refresh == STEP:
+            def cell(index: int) -> jnp.ndarray:
+                width = pool.width(index)
+                moments = bank.moments[index, condition, :width]
+                if config.mask_refresh == CACHE:
+                    return loss(
+                        TargetMoments(pool.cell(index, condition), moments[None, None])
+                    )
                 masks = pool.masks[index, condition, :width]
                 weights = pool.weights[index, condition, :width]
                 mask_key = jax.random.fold_in(jax.random.fold_in(random_key, step), 1)
@@ -323,35 +282,33 @@ def _make_training_steps(
                 drawn = jax.random.choice(
                     mask_key, width, (n_observables,), p=weights / mass
                 )
-                masks, moments = masks[drawn], moments[drawn]
-                weights = jnp.full(n_observables, mass / n_observables)
                 cell_bank = OperatorBank(
                     sigmas=(pool.sigmas[index],),
-                    masks=masks[None, None],
-                    weights=weights[None, None],
+                    masks=masks[drawn][None, None],
+                    weights=jnp.full((1, 1, n_observables), mass / n_observables),
                     n_observables=pool.n_observables,
                     n_visible=pool.n_visible,
                     n_masks=n_observables,
                     widths=(n_observables,),
                 )
-            else:
-                cell_bank = pool.cell(index, condition)
-            return mmd(
-                params,
-                model.generators,
-                encoder,
-                TargetMoments(cell_bank, moments[None, None]),
-                jax.random.fold_in(random_key, step),
-                n_samples=n_samples,
-                shared_samples=True,
-                precision=config.precision,
-                sample_chunk=config.sample_chunk,
-                observable_chunk=config.observable_chunk,
-            ).loss
+                return loss(TargetMoments(cell_bank, moments[drawn][None, None]))
+
+        else:
+            target_batch = targets[condition, batch[condition]][None]
+            if bank is None:
+                return loss(
+                    target_batch,
+                    sigmas=(sigmas[bandwidth],),
+                    n_observables=n_observables,
+                )
+            n_bandwidths = bank.n_bandwidths
+
+            def cell(index: int) -> jnp.ndarray:
+                return loss(target_batch, bank=bank.cell(index, condition))
 
         return jax.lax.switch(
             bandwidth,
-            [lambda index=index: cell(index) for index in range(pool.n_bandwidths)],
+            [functools.partial(cell, index) for index in range(n_bandwidths)],
         )
 
     def setting_loss(
@@ -384,29 +341,21 @@ def _make_training_steps(
     ):
         def update(carry, cell):
             current_params, current_state, (scale, finite_run) = carry
-            if not loss_scaled:
-                loss, gradient = jax.value_and_grad(setting_loss)(
-                    current_params,
-                    encoders,
-                    bank,
-                    targets,
-                    *cell,
-                )
-                updates, new_state = optimizer.update(
-                    gradient,
-                    current_state,
-                    current_params,
-                )
-                new_params = optax.apply_updates(current_params, updates)
-                return (new_params, new_state, (scale, finite_run)), (
-                    loss,
-                    scale,
-                    jnp.array(True),
-                )
+            # Unscaled steps carry scale 1.0, which changes no bit.
             scaled_loss, scaled_gradient = jax.value_and_grad(
                 lambda *arguments: setting_loss(*arguments) * scale
             )(current_params, encoders, bank, targets, *cell)
             gradient = scaled_gradient / scale
+            if not loss_scaled:
+                updates, new_state = optimizer.update(
+                    gradient, current_state, current_params
+                )
+                new_params = optax.apply_updates(current_params, updates)
+                return (new_params, new_state, (scale, finite_run)), (
+                    scaled_loss / scale,
+                    scale,
+                    jnp.array(True),
+                )
             finite = jnp.all(jnp.isfinite(gradient))
             updates, new_state = optimizer.update(
                 jnp.where(finite, gradient, 0.0),
