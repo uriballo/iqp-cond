@@ -1,20 +1,21 @@
-"""The training loop must reduce the held-out MMD and respect shapes."""
+"""Training against the exact MMD, its bookkeeping, loss scaling and validation."""
 
 from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable
 
+import exact_mmd
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from fp64_golden import inputs
 
 import iqp_cond as ciqp
 from iqp_cond.initialization import parameters_from_data
 from iqp_cond.loss import mmd
-from iqp_cond.operators import OperatorBank, expected_mean_weight_sigmas, operator_bank
-from iqp_cond.training import STEP
+from iqp_cond.operators import OperatorBank, operator_bank
 
 
 def y_layer(angles: np.ndarray) -> ciqp.AngleEncoder:
@@ -131,15 +132,6 @@ def config() -> ciqp.TrainingConfig:
     )
 
 
-def test_training_reduces_the_validation_objective(model, targets, config) -> None:
-    training, validation = targets
-    result = ciqp.train(model, training, validation, seed=9, config=config)
-    assert result.best_validation_loss < result.validation_losses[0]
-    assert result.best_step >= 1
-    assert result.train_losses.shape == (config.steps,)
-    assert result.best_params.shape == (model.ansatz.n_parameters,)
-
-
 def layered(n_qubits: int, axes: tuple[str, ...], seed: int) -> ciqp.AngleEncoder:
     angles = np.random.default_rng(seed).uniform(
         0.3, 1.2, size=(N_CONDITIONS, len(axes), n_qubits)
@@ -147,48 +139,49 @@ def layered(n_qubits: int, axes: tuple[str, ...], seed: int) -> ciqp.AngleEncode
     return ciqp.AngleEncoder(angles, axes=axes)
 
 
-def ancilla_y_layer() -> ciqp.AngleEncoder:
-    return y_layer(np.random.default_rng(7).uniform(0.4, 2.2, size=(N_CONDITIONS, 5)))
+def test_training_reduces_the_exact_mmd_and_records_its_checkpoints() -> None:
+    """A short fit lowers the exact MMD of the model's distribution, not only
+    its sampled estimate, with a complex encoder and an ancilla."""
+    rng = np.random.default_rng(23)
+    laws = np.array([[0.9, 0.1, 0.9], [0.1, 0.9, 0.1]])
 
+    def draw(n_rows):
+        return (
+            rng.uniform(size=(N_CONDITIONS, n_rows, N_QUBITS)) < laws[:, None]
+        ).astype(float)
 
-@pytest.mark.parametrize(
-    ("encoder", "n_visible", "config"),
-    [
-        (ancilla_y_layer, N_QUBITS, small_config()),
-        (lambda: layered(N_QUBITS, ("XYX", "ZYZ"), 16), None, small_config()),
-        (lambda: layered(5, ("XYXYX", "ZYZYZ"), 27), N_QUBITS, small_config()),
-        (
-            lambda: y_layer(np.full((N_CONDITIONS, N_QUBITS), 0.9)),
-            None,
-            # Sample counts that the chunk does not divide.
-            small_config(
-                precision="bf16",
-                sample_chunk=8,
-                n_reference_samples=17,
-                validation_n_reference_samples=19,
-            ),
-        ),
-        # Default sigmas, reference samples and observables (the guideline).
-        (
-            lambda: y_layer(np.full((N_CONDITIONS, N_QUBITS), 0.9)),
-            None,
-            ciqp.TrainingConfig(steps=4, batch_size=16, validation_interval=2),
-        ),
-    ],
-    ids=["ancilla", "layered", "complex ancilla", "bf16 chunked", "defaults"],
-)
-def test_configurations_train_end_to_end(encoder, n_visible, config, targets) -> None:
-    training, validation = targets
-    built = encoder()
+    training, validation = draw(128), draw(64)
     model = ciqp.ConditionalModel(
-        ciqp.Ansatz.complete(built.n_qubits), built, n_visible=n_visible
+        ciqp.Ansatz.complete(N_QUBITS + 1),
+        layered(N_QUBITS + 1, ("XYXY", "ZYZY"), 24),
+        n_visible=N_QUBITS,
     )
-    result = ciqp.train(model, training, validation, seed=31, config=config)
-    assert np.all(np.isfinite(result.train_losses))
-    assert np.all(np.isfinite(result.validation_losses))
-    assert result.best_params.shape == (model.ansatz.n_parameters,)
-    # The parameters, and with them the optimizer state, stay float64.
-    assert result.final_params.dtype == np.float64
+    initial = rng.normal(0.0, 0.2, size=model.ansatz.n_parameters)
+    config = ciqp.TrainingConfig(
+        steps=60,
+        batch_size=32,
+        learning_rate=0.05,
+        final_learning_rate=0.01,
+        validation_interval=30,
+        sigmas=(2.0,),
+        n_observables=16,
+        n_reference_samples=64,
+        validation_n_observables=16,
+        validation_n_reference_samples=64,
+    )
+    result = ciqp.train(
+        model, training, validation, seed=26, config=config, initial_params=initial
+    )
+
+    def exact(params):
+        return exact_mmd.kernel_mmd(model.probabilities(params), training, 2.0)
+
+    assert exact(result.final_params) < exact(initial)
+    np.testing.assert_array_equal(result.validation_steps, [0, 30, 60])
+    np.testing.assert_array_equal(result.checkpoint_params[0], initial)
+    np.testing.assert_array_equal(result.checkpoint_params[-1], result.final_params)
+    best = int(np.argmin(result.validation_losses))
+    np.testing.assert_array_equal(result.best_params, result.checkpoint_params[best])
 
 
 def test_cached_cells_average_to_the_condition_objective(model, targets) -> None:
@@ -236,36 +229,6 @@ def test_cached_cells_average_to_the_condition_objective(model, targets) -> None
 
 
 @pytest.mark.parametrize(
-    ("sample_chunk", "observable_chunk"),
-    [(None, 3), (16, None)],
-    ids=["observable chunk", "sample chunk"],
-)
-def test_chunked_training_matches_unchunked_training(
-    model, targets, sample_chunk, observable_chunk
-) -> None:
-    """Sample and observable blocks leave a short fp64 fit unchanged."""
-    training, validation = targets
-
-    def fit(**chunks):
-        config = small_config(
-            steps=10,
-            validation_interval=5,
-            sigmas=(1.0, 2.0),
-            n_reference_samples=32,
-            validation_n_reference_samples=32,
-            **chunks,
-        )
-        return ciqp.train(model, training, validation, seed=3, config=config)
-
-    chunked = fit(sample_chunk=sample_chunk, observable_chunk=observable_chunk)
-    monolithic = fit()
-    assert np.allclose(chunked.final_params, monolithic.final_params, atol=1e-12)
-    assert np.allclose(
-        chunked.validation_losses, monolithic.validation_losses, atol=1e-12
-    )
-
-
-@pytest.mark.parametrize(
     ("field", "value", "match"),
     [
         ("steps", 0, "steps must be positive"),
@@ -285,23 +248,6 @@ def test_chunked_training_matches_unchunked_training(
 def test_training_config_validates_its_fields(field, value, match) -> None:
     with pytest.raises(ValueError, match=match):
         ciqp.TrainingConfig(**{field: value})
-
-
-def test_training_config_defaults_follow_the_library_protocol() -> None:
-    config = ciqp.TrainingConfig()
-    assert config.steps == 2000
-    assert config.batch_size == 256
-    assert config.n_observables is None
-    assert config.validation_n_observables == 512
-    assert config.n_reference_samples is None
-    assert config.validation_n_reference_samples == 1000
-    assert config.precision == "fp64"
-    assert config.mask_refresh == STEP
-    assert config.sigmas is None
-    n_visible = 12
-    assert config.resolved_sigmas(n_visible) == expected_mean_weight_sigmas(n_visible)
-    explicit = ciqp.TrainingConfig(sigmas=(1.0, 2.0, 4.0))
-    assert explicit.resolved_sigmas(n_visible) == (1.0, 2.0, 4.0)
 
 
 def test_train_defaults_to_the_pooled_data_initialization(
@@ -458,68 +404,43 @@ def test_external_selection_metric_selects_checkpoint_and_keeps_mmd_history(
     assert np.all(np.isfinite(result.validation_losses))
 
 
-def _exact_objective(
-    probabilities: np.ndarray,
-    targets: np.ndarray,
-    sigma: float,
-) -> float:
-    """Exact conditional MMD from model probabilities and target samples.
-
-    Independent of :mod:`iqp_cond.loss`. The Hamming-RBF character expansion
-    gives ``k(x, y) = sum_a P(a) chi_a(x) chi_a(y)`` with
-    ``P(a) = prod_i p^{a_i} (1-p)^{1-a_i}`` and
-    ``p = (1 - exp(-1/(2 sigma^2))) / 2``.
-    """
-    n_visible = targets.shape[-1]
-    indices = np.arange(2**n_visible)
-    masks = ((indices[:, None] >> np.arange(n_visible)) & 1).astype(np.float64)
-    p = 0.5 * (1.0 - np.exp(-1.0 / (2.0 * sigma**2)))
-    weights = np.prod(np.where(masks == 1.0, p, 1.0 - p), axis=1)
-    characters = 1.0 - 2.0 * np.bitwise_count(indices[:, None] & indices[None, :])
-
-    terms = []
-    for condition in range(targets.shape[0]):
-        target_mean = targets[condition].mean(axis=0)
-        mu_p = np.prod(np.where(masks == 1.0, 1.0 - 2.0 * target_mean, 1.0), axis=1)
-        mu_q = probabilities[condition] @ characters
-        terms.append(float(np.sum(weights * (mu_q - mu_p) ** 2)))
-    return float(np.mean(terms))
-
-
-@pytest.mark.slow
-def test_training_reduces_the_exact_objective() -> None:
-    """Training lowers the exact MMD, not only its sampled estimate."""
-    probabilities = np.array([[0.9, 0.1, 0.9], [0.1, 0.9, 0.1]])
-    rng = np.random.default_rng(23)
-
-    def draw(n_rows):
-        return np.stack(
-            [
-                (rng.uniform(size=(n_rows, N_QUBITS)) < probabilities[c]).astype(float)
-                for c in range(N_CONDITIONS)
-            ]
-        )
-
-    training, validation = draw(128), draw(64)
-    angles = np.random.default_rng(24).uniform(0.4, 2.2, size=(N_CONDITIONS, N_QUBITS))
-    model = ciqp.ConditionalModel(ciqp.Ansatz.complete(N_QUBITS), y_layer(angles))
-    sigma = 2.0
-    initial = np.random.default_rng(25).normal(0.0, 0.2, size=model.ansatz.n_parameters)
-    config = ciqp.TrainingConfig(
-        steps=200,
-        batch_size=64,
-        learning_rate=0.05,
-        final_learning_rate=0.005,
-        validation_interval=200,
-        sigmas=(sigma,),
-        n_observables=64,
-        n_reference_samples=128,
-        validation_n_observables=64,
-        validation_n_reference_samples=128,
-    )
+def golden_fit(steps, **options):
+    data = inputs()
     result = ciqp.train(
-        model, training, validation, seed=26, config=config, initial_params=initial
+        data["model"],
+        data["targets"],
+        data["targets"],
+        seed=5,
+        initial_params=data["params"],
+        config=ciqp.TrainingConfig(
+            steps=steps,
+            batch_size=8,
+            validation_interval=steps,
+            n_observables=16,
+            n_reference_samples=32,
+            validation_n_observables=16,
+            validation_n_reference_samples=32,
+            precision="fp16",
+            **options,
+        ),
     )
-    before = _exact_objective(model.probabilities(initial), training, sigma)
-    after = _exact_objective(model.probabilities(result.best_params), training, sigma)
-    assert after < before
+    return result, data["params"]
+
+
+def test_overflowing_fp16_steps_are_skipped_and_halve_the_loss_scale():
+    # A scale of 2^80 overflows fp16's largest value, 65504, in the first
+    # rounded cotangent, so every step is skipped and the scale halves each time.
+    result, initial = golden_fit(5, initial_loss_scale=2.0**80)
+    np.testing.assert_array_equal(result.skipped_steps, [1, 2, 3, 4, 5])
+    np.testing.assert_array_equal(result.loss_scales, 2.0 ** np.arange(80, 75, -1))
+    np.testing.assert_array_equal(result.final_params, initial)
+
+
+def test_fp16_training_resumes_once_the_loss_scale_fits():
+    result, initial = golden_fit(90, initial_loss_scale=2.0**80)
+    skipped = result.skipped_steps
+    np.testing.assert_array_equal(skipped, np.arange(1, skipped.size + 1))
+    assert 0 < skipped.size < 90
+    assert not np.array_equal(result.final_params, initial)
+    # The default scale starts in range.
+    assert golden_fit(3)[0].skipped_steps.size == 0

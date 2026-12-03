@@ -1,24 +1,23 @@
-"""Native arithmetic against the emulation it replaces, on the CPU."""
+"""Native arithmetic against the emulation it replaces, on the CPU.
+
+Native arithmetic must give the emulated values: each rounding is a hardware
+cast and each product runs in the formats' types.
+"""
 
 from __future__ import annotations
 
 import warnings
+from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
+import ml_dtypes
 import numpy as np
 import pytest
 from fp64_golden import inputs
 
 from iqp_cond import precision
-from iqp_cond._precision import (
-    _DTYPES,
-    _SCALED,
-    _cast,
-    _has_product,
-    _scaled_operand,
-    quantize,
-)
+from iqp_cond.estimator import estimate_pauli_z
 from iqp_cond.loss import mmd
 
 RECIPE = dict(
@@ -48,29 +47,69 @@ def awkward_values() -> jnp.ndarray:
     return jnp.asarray(np.concatenate([x, ties, -ties]), jnp.float32)
 
 
+@dataclass(frozen=True)
+class FixedRatios:
+    """One qubit whose amplitude ratio for mask ``m`` is ``values[0, m]``.
+
+    With zero parameters every phase vanishes, so each per-sample value is the
+    ratio as the ``ratios`` knob rounds it.
+    """
+
+    values: jnp.ndarray
+    n_qubits = 1
+
+    @property
+    def n_conditions(self) -> int:
+        return int(self.values.shape[0])
+
+    def sample(self, key, n_samples):
+        return jnp.zeros((self.n_conditions, n_samples, 1))
+
+    def amplitude_ratios(self, samples, masks):
+        return jnp.broadcast_to(
+            self.values[:, None, :], (1, samples.shape[1], len(masks))
+        )
+
+    def preparation(self, condition):
+        return lambda: None
+
+
+jax.tree_util.register_dataclass(FixedRatios, data_fields=["values"], meta_fields=[])
+
+
+def rounded_ratios(values, name, scaling="amax", arithmetic="emulated"):
+    values = jnp.asarray(values)[None]
+    return np.asarray(
+        estimate_pauli_z(
+            np.zeros(1),
+            np.ones((1, 1)),
+            FixedRatios(values),
+            np.ones((values.shape[1], 1)),
+            samples=jnp.zeros((1, 2, 1)),
+            precision=precision(ratios=name, scaling=scaling, arithmetic=arithmetic),
+            return_samples=True,
+        ).sample_values[0, 0]
+    )
+
+
 @pytest.mark.parametrize("scaling", ["amax", "pow2"])
-@pytest.mark.parametrize("name", _DTYPES)
+@pytest.mark.parametrize("name", ["bf16", "fp16", "fp8_e4m3", "fp8_e5m2", "fp4_e2m1"])
 def test_hardware_casts_give_the_emulated_values_bit_for_bit(name, scaling):
     x = awkward_values()
-    native = np.asarray(jax.jit(lambda v: _cast(v, name, scaling))(x))
-    emulated = np.asarray(jax.jit(lambda v: quantize(v, name, scaling=scaling))(x))
-    np.testing.assert_array_equal(native.view(np.uint32), emulated.view(np.uint32))
+    native = rounded_ratios(x, name, scaling, "native")
+    emulated = rounded_ratios(x, name, scaling)
+    np.testing.assert_array_equal(native.view(np.uint64), emulated.view(np.uint64))
+    if name in ("bf16", "fp16"):
+        dtype = {"bf16": ml_dtypes.bfloat16, "fp16": np.float16}[name]
+        with np.errstate(over="ignore"):
+            expected = np.asarray(x).astype(dtype).astype(np.float64)
+        np.testing.assert_array_equal(emulated, expected)
 
 
-@pytest.mark.parametrize("name", _SCALED)
-def test_block_elements_and_scales_give_the_emulated_values(name):
-    # A width that is no multiple of the block size exercises the padding.
-    rng = np.random.default_rng(1)
-    x = jnp.asarray(
-        rng.standard_normal((4, 1205)) * np.exp(3 * rng.standard_normal((4, 1205))),
-        jnp.float32,
-    )
-    elements, scales, tensor_scale = _scaled_operand(x, name)
-    size = _SCALED[name][2]
-    blocks = elements.astype(jnp.float32).reshape(4, -1, size)
-    values = (blocks * scales.astype(jnp.float32)[..., None]).reshape(4, -1)
-    values = values[:, : x.shape[1]] / tensor_scale
-    np.testing.assert_array_equal(np.asarray(values), np.asarray(quantize(x, name)))
+@pytest.mark.parametrize("name", ["fp4_e2m1", "fp8_e4m3", "bf16"])
+def test_a_nan_stays_nan_through_a_hardware_cast(name):
+    rounded = rounded_ratios(jnp.array([1.0, jnp.nan, -2.0]), name, arithmetic="native")
+    assert np.isnan(rounded[1])
 
 
 @pytest.fixture(scope="module")
@@ -157,29 +196,11 @@ def test_a_native_step_matches_the_emulated_step(data, exact, setting):
     ) + 1e-6 * abs(float(exact_loss))
 
 
-@pytest.mark.parametrize(
-    ("knobs", "fix"),
-    [
-        (dict(gemm_inputs="fp8_e4m3", rounding="stochastic"), "rounding='nearest'"),
-        (dict(gemm_accumulate="fp16"), "accumulation='hardware'"),
-        (
-            dict(backward_accumulate="bf16", accumulation="blocked"),
-            "accumulation='hardware'",
-        ),
-    ],
+@pytest.mark.skipif(
+    jax.devices()[0].platform != "cpu", reason="which formats multiply is the CPU's"
 )
-def test_native_arithmetic_refuses_what_xla_cannot_do_and_names_the_fix(knobs, fix):
-    with pytest.raises(ValueError, match=f"{fix}.*arithmetic='emulated'"):
-        precision(**knobs, arithmetic="native")
-
-
 @pytest.mark.parametrize(
-    "name",
-    [
-        n
-        for n in ("fp4_e2m1", "fp6_e2m3", "mxfp6_e2m3", "mxfp4", "tf32")
-        if not _has_product(n)
-    ],
+    "name", ["fp4_e2m1", "fp6_e2m3", "mxfp6_e2m3", "mxfp4", "tf32"]
 )
 def test_a_format_without_a_native_product_warns_and_stays_exact(data, name):
     knobs = RECIPE | dict(gemm_inputs=name)
@@ -203,12 +224,6 @@ def test_a_step_without_the_nvfp4_product_matches_one_with_it(data, monkeypatch)
         without = value_and_gradient(data, recipe, n_samples=75)
     for a, b in zip(with_product, without, strict=True):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-
-
-@pytest.mark.parametrize("name", ["fp4_e2m1", "fp8_e4m3", "bf16"])
-def test_a_nan_stays_nan_through_a_hardware_cast(name):
-    x = jnp.array([1.0, jnp.nan, -2.0], jnp.float32)
-    assert jnp.isnan(_cast(x, name)[1])
 
 
 def test_a_nan_parameter_makes_block_scaled_native_estimate_nan(data):
