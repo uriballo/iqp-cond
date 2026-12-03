@@ -69,17 +69,32 @@ def _prepare(encoder: Encoder, condition: int) -> None:
     queue()
 
 
-def _hadamard_layer(n_qubits: int) -> None:
-    for wire in range(n_qubits):
-        qml.Hadamard(wire)
+def _qnode(
+    model: ConditionalModel,
+    values: np.ndarray,
+    condition: int,
+    device: qml.devices.Device,
+    measure,
+) -> qml.QNode:
+    """The model circuit for one condition, measuring the visible wires."""
+    generators = np.asarray(model.generators, dtype=np.float64)
 
+    def hadamards() -> None:
+        for wire in range(model.n_qubits):
+            qml.Hadamard(wire)
 
-def _diagonal_layer(params: np.ndarray, generators: np.ndarray) -> None:
-    for theta, generator in zip(params, generators, strict=True):
-        wires = tuple(int(qubit) for qubit, bit in enumerate(generator) if bit)
-        if wires:
-            # MultiRZ(phi) = exp(-i phi/2 Z_g), so -2 theta gives exp(+i theta Z_g).
-            qml.MultiRZ(-2.0 * float(theta), wires=wires)
+    def circuit() -> object:
+        _prepare(model.encoder, condition)
+        hadamards()
+        for theta, generator in zip(values, generators, strict=True):
+            wires = tuple(int(qubit) for qubit, bit in enumerate(generator) if bit)
+            if wires:
+                # MultiRZ(phi) = exp(-i phi/2 Z_g), so -2 theta gives exp(+i theta Z_g).
+                qml.MultiRZ(-2.0 * float(theta), wires=wires)
+        hadamards()
+        return measure(wires=range(model.visible))
+
+    return qml.QNode(circuit, device)
 
 
 def build_qnode(
@@ -99,23 +114,11 @@ def build_qnode(
     name.  The QNode measures the visible wires and needs finite shots; pass
     ``shots`` here or wrap the result with ``qml.set_shots``.
     """
-    encoder = model.encoder
-    if not 0 <= condition < encoder.n_conditions:
+    if not 0 <= condition < model.encoder.n_conditions:
         raise IndexError(f"condition {condition} outside the batch")
     values = _validate_params(model, params)
     resolved = _resolve_device(device or "lightning.qubit", model.n_qubits, seed)
-    generators = np.asarray(model.generators, dtype=np.float64)
-    n_qubits = model.n_qubits
-    visible = model.visible
-
-    def circuit() -> object:
-        _prepare(encoder, condition)
-        _hadamard_layer(n_qubits)
-        _diagonal_layer(values, generators)
-        _hadamard_layer(n_qubits)
-        return qml.sample(wires=range(visible))
-
-    qnode = qml.QNode(circuit, resolved)
+    qnode = _qnode(model, values, condition, resolved, qml.sample)
     if shots is not None:
         qnode = qml.set_shots(qnode, shots=int(shots))
     return qnode
@@ -129,31 +132,27 @@ def _sample_model(
     seed: int | None = None,
     device: str | qml.devices.Device = "lightning.qubit",
 ) -> np.ndarray:
-    """Draw ``(conditions, n_samples, n_visible)`` bitstrings from the model.
-
-    The function builds one circuit per condition and draws finite shots from
-    it.  ``device`` may be a simulator, ``"lightning.qubit"`` by default, or a
-    backend plugin.  ``seed`` applies only to devices built from a name; the
-    function adds the condition index to it so each condition has its own
-    stream.
-    """
-    encoder = model.encoder
+    """Draw ``(conditions, n_samples, n_visible)`` bitstrings, one circuit per
+    condition; a seed is offset by the condition index."""
     _validate_params(model, params)
     if n_samples < 1:
         raise ValueError("n_samples must be positive")
-    draws = []
-    for condition in range(encoder.n_conditions):
-        condition_seed = None if seed is None else int(seed) + condition
-        qnode = build_qnode(
-            model,
-            params,
-            condition,
-            device,
-            shots=n_samples,
-            seed=condition_seed,
-        )
-        draws.append(np.asarray(qnode(), dtype=np.float64))
-    return np.stack(draws)
+    return np.stack(
+        [
+            np.asarray(
+                build_qnode(
+                    model,
+                    params,
+                    condition,
+                    device,
+                    shots=n_samples,
+                    seed=None if seed is None else int(seed) + condition,
+                )(),
+                dtype=np.float64,
+            )
+            for condition in range(model.encoder.n_conditions)
+        ]
+    )
 
 
 def _reverse_bits(indices: np.ndarray, n_bits: int) -> np.ndarray:
@@ -171,38 +170,22 @@ def _probabilities(
     device: str | qml.devices.Device = "lightning.qubit",
     seed: int | None = None,
 ) -> np.ndarray:
-    """Return the exact visible distribution ``(conditions, 2**n_visible)``.
-
-    Analytic evaluation, so this is a small-system path.  The device must
-    support analytic execution, which means a statevector simulator.  Use
-    :meth:`iqp_cond.model.ConditionalModel.sample` for hardware or shot-based
-    evaluation.  Indices are little-endian, matching the rest of the package.
-    """
-    encoder = model.encoder
+    """Return the exact visible distribution ``(conditions, 2**n_visible)`` on an
+    analytic device, little-endian."""
     values = _validate_params(model, params)
-    generators = np.asarray(model.generators, dtype=np.float64)
-    n_qubits = model.n_qubits
-    visible = model.visible
-    index = np.arange(2**visible)
-
-    distributions = []
-    for condition in range(encoder.n_conditions):
-        resolved = _resolve_device(device, n_qubits, seed)
-
-        def circuit(
-            encoder: Encoder = encoder,
-            condition: int = condition,
-            values: np.ndarray = values,
-            generators: np.ndarray = generators,
-            n_qubits: int = n_qubits,
-            visible: int = visible,
-        ) -> object:
-            _prepare(encoder, condition)
-            _hadamard_layer(n_qubits)
-            _diagonal_layer(values, generators)
-            _hadamard_layer(n_qubits)
-            return qml.probs(wires=range(visible))
-
-        raw = np.asarray(qml.QNode(circuit, resolved)(), dtype=np.float64)
-        distributions.append(raw[_reverse_bits(index, visible)])
-    return np.stack(distributions)
+    order = _reverse_bits(np.arange(2**model.visible), model.visible)
+    return np.stack(
+        [
+            np.asarray(
+                _qnode(
+                    model,
+                    values,
+                    condition,
+                    _resolve_device(device, model.n_qubits, seed),
+                    qml.probs,
+                )(),
+                dtype=np.float64,
+            )[order]
+            for condition in range(model.encoder.n_conditions)
+        ]
+    )
