@@ -131,16 +131,6 @@ def _reference_states(encoder: Encoder, n_qubits: int, n_conditions: int) -> np.
     return np.stack([np.asarray(circuit(c))[order] for c in range(n_conditions)])
 
 
-def _tape_signature(encoder: Encoder, condition: int) -> tuple:
-    import pennylane as qml
-
-    operations = qml.tape.make_qscript(encoder.preparation(condition))().operations
-    return tuple(
-        (operation.name, tuple(int(wire) for wire in operation.wires))
-        for operation in operations
-    )
-
-
 def _probe_rows(
     n_qubits: int,
     states: np.ndarray,
@@ -162,11 +152,7 @@ def _probe_rows(
 
 
 def _probe_masks(n_qubits: int, n_masks: int, seed: int) -> np.ndarray:
-    masks = [np.zeros(n_qubits)]
-    for qubit in range(n_qubits):
-        mask = np.zeros(n_qubits)
-        mask[qubit] = 1.0
-        masks.append(mask)
+    masks = [np.zeros(n_qubits), *np.eye(n_qubits)]
     generator = np.random.default_rng(seed)
     while len(masks) < n_masks:
         masks.append(generator.integers(0, 2, size=n_qubits).astype(np.float64))
@@ -181,7 +167,7 @@ def _ratio_report(
     n_qubits: int,
     *,
     floor: float,
-) -> tuple[float, int, int, float]:
+) -> tuple[np.ndarray, float, int, int, float]:
     weights = 2 ** np.arange(n_qubits)
     ratios = np.asarray(encoder.amplitude_ratios(probes, masks))
     shape = (states.shape[0], probes.shape[1], masks.shape[0])
@@ -224,7 +210,7 @@ def _ratio_report(
                 empty_mask_error,
                 float(np.max(np.abs(ratios[condition][empty, 0] - 1.0))),
             )
-    return worst, compared, skipped, empty_mask_error
+    return ratios, worst, compared, skipped, empty_mask_error
 
 
 def _sample_failures(samples: np.ndarray, shape: tuple[int, int, int]) -> list[str]:
@@ -299,10 +285,18 @@ def check_encoder(
     failures: list[str] = []
     notes: list[str] = []
 
+    import pennylane as qml
+
     operations: list[tuple] = []
     for condition in range(n_conditions):
         try:
-            operations.append(_tape_signature(encoder, condition))
+            tape = qml.tape.make_qscript(encoder.preparation(condition))()
+            operations.append(
+                tuple(
+                    (operation.name, tuple(int(wire) for wire in operation.wires))
+                    for operation in tape.operations
+                )
+            )
         except Exception as error:
             failures.append(f"preparation({condition}): {error!r}")
             operations.append(())
@@ -354,10 +348,9 @@ def check_encoder(
 
     probes = _probe_rows(n_qubits, states, probes_per_condition, seed)
     masks = _probe_masks(n_qubits, n_masks, seed)
-    ratio_error, ratio_entries, ratio_skipped = nan, 0, 0
-    ratios_available = False
+    ratios, ratio_error, ratio_entries, ratio_skipped = None, nan, 0, 0
     try:
-        ratio_error, ratio_entries, ratio_skipped, empty_error = _ratio_report(
+        ratios, ratio_error, ratio_entries, ratio_skipped, empty_error = _ratio_report(
             encoder,
             states,
             probes,
@@ -368,7 +361,6 @@ def check_encoder(
     except Exception as error:
         failures.append(f"amplitude_ratios: {error}")
     else:
-        ratios_available = True
         if ratio_error > rtol:
             failures.append(
                 "amplitude_ratios disagrees with the preparation: worst relative "
@@ -428,7 +420,7 @@ def check_encoder(
             probes,
             masks,
             n_qubits,
-            ratios_available,
+            ratios,
             n_samples,
             seed,
         ),
@@ -472,7 +464,7 @@ def _restriction_report(
     probes: np.ndarray,
     masks: np.ndarray,
     n_qubits: int,
-    ratios_available: bool,
+    batched: np.ndarray | None,
     n_samples: int,
     seed: int,
 ) -> list[str]:
@@ -483,16 +475,6 @@ def _restriction_report(
     except Exception as error:
         return [f"condition 0 restriction: {error!r}"]
     failures: list[str] = []
-
-    if ratios_available:
-        try:
-            batched = np.asarray(encoder.amplitude_ratios(probes, masks))
-        except Exception as error:
-            failures.append(f"restriction: the batched ratios failed: {error!r}")
-            batched = None
-    else:
-        batched = None
-
     for condition in range(states.shape[0]):
         try:
             selected = select_condition(encoder, condition)
