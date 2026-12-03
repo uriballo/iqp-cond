@@ -62,94 +62,6 @@ def test_sample_nonidentity_masks_jax_draws_the_conditional_law() -> None:
     assert float(np.max(np.abs(empirical - analytic))) < 3e-3
 
 
-def test_sampler_validates_arguments() -> None:
-    with pytest.raises(ValueError, match="sigma must be positive"):
-        sample_nonidentity_masks_jax(jax.random.PRNGKey(0), 8, 3, 0.0)
-    with pytest.raises(
-        ValueError, match="n_observables and n_visible must be positive"
-    ):
-        sample_nonidentity_masks_jax(jax.random.PRNGKey(0), 0, 3, 1.0)
-
-
-def test_bank_dataclass_validates_static_shapes() -> None:
-    masks = jnp.zeros((1, 1, 2, 4))
-    weights = jnp.zeros((1, 1, 2))
-    with pytest.raises(ValueError, match="masks must be"):
-        OperatorBank(
-            sigmas=(1.0,),
-            masks=jnp.zeros(3),
-            weights=weights,
-            n_observables=2,
-            n_visible=4,
-            n_masks=2,
-        )
-    with pytest.raises(ValueError, match="agree on their leading axes"):
-        OperatorBank(
-            sigmas=(1.0,),
-            masks=masks,
-            weights=jnp.zeros((1, 1, 3)),
-            n_observables=2,
-            n_visible=4,
-            n_masks=2,
-        )
-    with pytest.raises(ValueError, match="one entry per bandwidth"):
-        OperatorBank(
-            sigmas=(1.0, 2.0),
-            masks=masks,
-            weights=weights,
-            n_observables=2,
-            n_visible=4,
-            n_masks=2,
-        )
-    with pytest.raises(ValueError, match="visible-width"):
-        OperatorBank(
-            sigmas=(1.0,),
-            masks=masks,
-            weights=weights,
-            n_observables=2,
-            n_visible=3,
-            n_masks=2,
-        )
-    with pytest.raises(ValueError, match="n_masks must match"):
-        OperatorBank(
-            sigmas=(1.0,),
-            masks=masks,
-            weights=weights,
-            n_observables=2,
-            n_visible=4,
-            n_masks=3,
-        )
-    with pytest.raises(ValueError, match="at least one condition"):
-        OperatorBank(
-            sigmas=(1.0,),
-            masks=jnp.zeros((1, 0, 2, 4)),
-            weights=jnp.zeros((1, 0, 2)),
-            n_observables=2,
-            n_visible=4,
-            n_masks=2,
-        )
-    with pytest.raises(ValueError, match="one entry per bandwidth"):
-        OperatorBank(
-            sigmas=(1.0,),
-            masks=masks,
-            weights=weights,
-            n_observables=2,
-            n_visible=4,
-            n_masks=2,
-            widths=(1, 2),
-        )
-    with pytest.raises(ValueError, match="between 1 and n_masks"):
-        OperatorBank(
-            sigmas=(1.0,),
-            masks=masks,
-            weights=weights,
-            n_observables=2,
-            n_visible=4,
-            n_masks=2,
-            widths=(3,),
-        )
-
-
 def test_operator_bank_handles_wide_registers() -> None:
     """Registers wider than 62 qubits use the same sampler with no fallback cliff."""
     bank = operator_bank((2.0,), 8, 1, 63, seed=0)
@@ -157,20 +69,6 @@ def test_operator_bank_handles_wide_registers() -> None:
     masks, weights = bank.entry(0, 0)
     carried = np.asarray(masks)[np.asarray(weights) > 0.0]
     assert np.all(carried.sum(axis=1) > 0)
-
-
-def test_bank_records_one_entry_per_bandwidth_and_condition() -> None:
-    bank = operator_bank(SIGMAS, 64, 2, 4, seed=0)
-    assert bank.n_bandwidths == len(SIGMAS)
-    assert bank.n_conditions == 2
-    assert bank.masks.shape == (len(SIGMAS), 2, bank.n_masks, 4)
-    assert bank.weights.shape == (len(SIGMAS), 2, bank.n_masks)
-    for bandwidth in range(bank.n_bandwidths):
-        for condition in range(bank.n_conditions):
-            masks, weights = bank.entry(bandwidth, condition)
-            assert masks.shape == (bank.width(bandwidth), 4)
-            carried = np.asarray(masks)[np.asarray(weights) > 0.0]
-            assert np.all(carried.sum(axis=1) > 0)
 
 
 def test_bank_weights_carry_the_nonidentity_mass() -> None:
@@ -220,6 +118,10 @@ def test_compressed_bank_shrinks_the_mask_set() -> None:
 
 def test_operator_bank_evaluates_each_bandwidth_at_its_own_width() -> None:
     bank = operator_bank(SIGMAS, 128, 2, 6, seed=11)
+    assert bank.n_bandwidths == len(SIGMAS)
+    assert bank.n_conditions == 2
+    assert bank.masks.shape == (len(SIGMAS), 2, bank.n_masks, 6)
+    assert bank.weights.shape == (len(SIGMAS), 2, bank.n_masks)
     assert bank.widths[0] > bank.widths[-1]
     assert bank.n_masks == max(bank.widths)
     for bandwidth in range(bank.n_bandwidths):
@@ -259,19 +161,6 @@ def test_bank_reproduces_the_conditional_mask_law() -> None:
     assert math.isclose(float(weights.sum()), nonidentity_mass, rel_tol=1e-12)
 
 
-def test_operator_bank_rejects_invalid_inputs() -> None:
-    with pytest.raises(ValueError, match="n_conditions must be positive"):
-        operator_bank(SIGMAS, 8, 0, 4, seed=0)
-    with pytest.raises(ValueError, match="n_observables must be positive"):
-        operator_bank(SIGMAS, 0, 2, 4, seed=0)
-    with pytest.raises(ValueError, match="n_visible must be positive"):
-        operator_bank(SIGMAS, 8, 2, 0, seed=0)
-    with pytest.raises(ValueError, match="positive and finite"):
-        operator_bank((0.0,), 8, 2, 4, seed=0)
-    with pytest.raises(ValueError, match="sigmas must not be empty"):
-        operator_bank((), 8, 2, 4, seed=0)
-
-
 def test_expected_mean_weight_sigmas_inverts_the_mask_law() -> None:
     """A mean-weight target K maps to the sigma whose mean mask weight is K."""
     n_visible = 12
@@ -290,15 +179,6 @@ def test_expected_mean_weight_sigmas_defaults_and_cap() -> None:
 
     capped = expected_mean_weight_sigmas(3)
     assert capped == expected_mean_weight_sigmas(3, targets=(1.47, 0.75, 1.47))
-
-
-def test_expected_mean_weight_sigmas_rejects_invalid_inputs() -> None:
-    with pytest.raises(ValueError, match="n_visible must be positive"):
-        expected_mean_weight_sigmas(0)
-    with pytest.raises(ValueError, match="mean-weight targets must be positive"):
-        expected_mean_weight_sigmas(8, targets=())
-    with pytest.raises(ValueError, match="mean-weight targets must be positive"):
-        expected_mean_weight_sigmas(8, targets=(0.0,))
 
 
 def _conditional_bit_law(sigma: np.ndarray) -> tuple[np.ndarray, float]:
@@ -345,6 +225,58 @@ def test_equal_per_qubit_bandwidths_reproduce_the_isotropic_law() -> None:
     np.testing.assert_allclose(weight_law(vector), weight_law(scalar), atol=4e-3)
 
 
-def test_operator_bank_rejects_a_bandwidth_vector_of_the_wrong_length() -> None:
-    with pytest.raises(ValueError, match="one per qubit"):
-        operator_bank(((1.0, 1.0, 1.0),), 16, 1, 4, seed=0)
+def bank(sigmas=(1.0,), masks=(1, 1, 2, 4), weights=(1, 1, 2), **overrides):
+    fields = {"n_observables": 2, "n_visible": 4, "n_masks": 2, **overrides}
+    return OperatorBank(
+        sigmas=sigmas, masks=jnp.zeros(masks), weights=jnp.zeros(weights), **fields
+    )
+
+
+KEY = jax.random.PRNGKey(0)
+
+
+@pytest.mark.parametrize(
+    ("build", "match"),
+    [
+        (
+            lambda: sample_nonidentity_masks_jax(KEY, 8, 3, 0.0),
+            "sigma must be positive",
+        ),
+        (
+            lambda: sample_nonidentity_masks_jax(KEY, 0, 3, 1.0),
+            "n_observables and n_visible must be positive",
+        ),
+        (lambda: bank(masks=(3,)), "masks must be"),
+        (lambda: bank(weights=(1, 1, 3)), "agree on their leading axes"),
+        (lambda: bank(sigmas=(1.0, 2.0)), "one entry per bandwidth"),
+        (lambda: bank(n_visible=3), "visible-width"),
+        (lambda: bank(n_masks=3), "n_masks must match"),
+        (lambda: bank(masks=(1, 0, 2, 4), weights=(1, 0, 2)), "at least one condition"),
+        (lambda: bank(widths=(1, 2)), "one entry per bandwidth"),
+        (lambda: bank(widths=(3,)), "between 1 and n_masks"),
+        (
+            lambda: operator_bank(SIGMAS, 8, 0, 4, seed=0),
+            "n_conditions must be positive",
+        ),
+        (
+            lambda: operator_bank(SIGMAS, 0, 2, 4, seed=0),
+            "n_observables must be positive",
+        ),
+        (lambda: operator_bank(SIGMAS, 8, 2, 0, seed=0), "n_visible must be positive"),
+        (lambda: operator_bank((0.0,), 8, 2, 4, seed=0), "positive and finite"),
+        (lambda: operator_bank((), 8, 2, 4, seed=0), "sigmas must not be empty"),
+        (lambda: operator_bank(((1.0, 1.0, 1.0),), 16, 1, 4, seed=0), "one per qubit"),
+        (lambda: expected_mean_weight_sigmas(0), "n_visible must be positive"),
+        (
+            lambda: expected_mean_weight_sigmas(8, targets=()),
+            "mean-weight targets must be positive",
+        ),
+        (
+            lambda: expected_mean_weight_sigmas(8, targets=(0.0,)),
+            "mean-weight targets must be positive",
+        ),
+    ],
+)
+def test_operators_reject_invalid_inputs(build, match) -> None:
+    with pytest.raises(ValueError, match=match):
+        build()

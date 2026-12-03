@@ -11,45 +11,45 @@ import iqp_cond as ciqp
 from iqp_cond.exact import probabilities, walsh_hadamard
 
 
-@pytest.mark.parametrize("n_visible", [None, 3], ids=["all visible", "two ancillas"])
-def test_probabilities_match_pennylane(n_visible):
-    data = inputs()
-    model = ciqp.ConditionalModel(
-        data["model"].ansatz, data["model"].encoder, n_visible=n_visible
-    )
-    # Both sides are exact fp64 computations over 2^5 amplitudes; they differ
-    # only by roundoff, of order 1e-15 per amplitude.
-    np.testing.assert_allclose(
-        model.probabilities(data["params"]),
-        model.probabilities(data["params"], device="lightning.qubit"),
-        atol=1e-12,
-    )
-    np.testing.assert_array_equal(
-        probabilities(model, data["params"]),
-        model.probabilities(data["params"]),
-    )
+def golden_model(n_visible):
+    model = inputs()["model"]
+    return ciqp.ConditionalModel(model.ansatz, model.encoder, n_visible=n_visible)
 
 
 @pytest.mark.parametrize(
-    "encoder",
+    "model",
     [
+        golden_model(None),
+        golden_model(3),
         # One condition with zero angles: the input |+>^n of a standard IQP
         # circuit.
-        ciqp.AngleEncoder(np.zeros((1, 1, 5)), axes=("YYYYY",)),
-        ciqp.TwistedParityEncoder([0.4, 1.1], [0.3, -0.7], n_qubits=5),
-        ciqp.SpinSymmetricEncoder(5),
+        ciqp.ConditionalModel(
+            ciqp.Ansatz.complete(5),
+            ciqp.AngleEncoder(np.zeros((1, 1, 5)), axes=("YYYYY",)),
+        ),
+        ciqp.ConditionalModel(
+            ciqp.Ansatz.complete(5),
+            ciqp.TwistedParityEncoder([0.4, 1.1], [0.3, -0.7], n_qubits=5),
+        ),
+        ciqp.ConditionalModel(ciqp.Ansatz.complete(5), ciqp.SpinSymmetricEncoder(5)),
     ],
-    ids=["standard IQP", "twisted parity", "spin symmetric"],
+    ids=[
+        "all visible",
+        "two ancillas",
+        "standard IQP",
+        "twisted parity",
+        "spin symmetric",
+    ],
 )
-def test_probabilities_match_pennylane_for_other_inputs(encoder):
-    ansatz = ciqp.Ansatz.complete(5)
-    params = np.random.default_rng(12).normal(0.0, 0.6, ansatz.n_parameters)
-    model = ciqp.ConditionalModel(ansatz, encoder)
+def test_probabilities_match_pennylane(model):
+    params = np.random.default_rng(12).normal(0.0, 0.6, model.ansatz.n_parameters)
+    # Both sides are exact fp64 computations over 2^5 amplitudes; they differ
+    # only by roundoff, of order 1e-15 per amplitude.
+    exact = model.probabilities(params)
     np.testing.assert_allclose(
-        model.probabilities(params),
-        model.probabilities(params, device="lightning.qubit"),
-        atol=1e-12,
+        exact, model.probabilities(params, device="lightning.qubit"), atol=1e-12
     )
+    np.testing.assert_array_equal(probabilities(model, params), exact)
 
 
 def test_single_precision_probabilities_match_to_float32_roundoff():

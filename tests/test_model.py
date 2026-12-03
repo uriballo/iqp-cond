@@ -70,157 +70,124 @@ def test_complete_ansatz_has_one_and_two_body_rows() -> None:
     ]
 
 
-def test_ansatz_from_generators_accepts_arbitrary_banks() -> None:
-    rows = np.array([[1.0, 1.0], [0.0, 1.0]])
+def test_ansatz_accepts_arbitrary_banks_as_float64() -> None:
+    rows = np.array([[1, 1], [0, 1]], dtype=np.int32)
     ansatz = ciqp.Ansatz(rows, name="pair")
     assert ansatz.name == "pair"
     assert ansatz.n_qubits == 2
     assert ansatz.n_parameters == 2
+    assert ansatz.generators.dtype == np.float64
     assert np.array_equal(np.asarray(ansatz.generators), rows)
 
 
-def test_ansatz_from_generators_rejects_non_binary_rows() -> None:
-    with pytest.raises(ValueError, match="only zeros and ones"):
-        ciqp.Ansatz(np.array([[1.0, 0.5]]))
-    with pytest.raises(ValueError, match="shape"):
-        ciqp.Ansatz(np.array([1.0, 0.0]))
+def y_encoder(n_conditions: int, n_qubits: int) -> ciqp.AngleEncoder:
+    return ciqp.AngleEncoder(
+        np.zeros((n_conditions, 1, n_qubits)), axes=("Y" * n_qubits,)
+    )
 
 
-def test_ansatz_constructor_validates_binary_rows() -> None:
-    """Direct construction cannot bypass the bitmask contract."""
-    with pytest.raises(ValueError, match="only zeros and ones"):
-        ciqp.Ansatz(generators=np.array([[1.0, 0.5]]))
-    with pytest.raises(ValueError, match="only zeros and ones"):
-        ciqp.Ansatz(generators=np.array([[2.0, 0.0]]))
-    with pytest.raises(ValueError, match="only zeros and ones"):
-        ciqp.Ansatz(generators=np.array([[np.nan, 1.0]]))
-    with pytest.raises(ValueError, match="shape"):
-        ciqp.Ansatz(generators=np.array([1.0, 0.0]))
-    with pytest.raises(ValueError, match="shape"):
-        ciqp.Ansatz(generators=np.zeros((0, 3)))
-
-
-def test_ansatz_constructor_coerces_dtype() -> None:
-    ansatz = ciqp.Ansatz(generators=np.array([[1, 0], [0, 1]], dtype=np.int32))
-    assert ansatz.generators.dtype == np.float64
-    assert ansatz.n_qubits == 2
-    assert ansatz.n_parameters == 2
-
-
-def test_complete_ansatz_rejects_empty_registers() -> None:
-    with pytest.raises(ValueError, match="n_qubits must be positive"):
-        ciqp.Ansatz.complete(0)
+@pytest.mark.parametrize(
+    ("build", "match"),
+    [
+        (lambda: ciqp.Ansatz(np.array([[1.0, 0.5]])), "only zeros and ones"),
+        (lambda: ciqp.Ansatz(np.array([[2.0, 0.0]])), "only zeros and ones"),
+        (lambda: ciqp.Ansatz(np.array([[np.nan, 1.0]])), "only zeros and ones"),
+        (lambda: ciqp.Ansatz(np.array([1.0, 0.0])), "shape"),
+        (lambda: ciqp.Ansatz(np.zeros((0, 3))), "shape"),
+        (lambda: ciqp.Ansatz.complete(0), "n_qubits must be positive"),
+        (lambda: ancilla_support(np.zeros(3), 1), "shape"),
+        (lambda: ancilla_support(np.zeros((2, 4)), 5), "n_visible"),
+        (lambda: pad_visible_masks(np.array([[1.0, 0.0]]), -1), "nonnegative"),
+        (lambda: pad_visible_masks(np.zeros((2, 2, 2)), 1), "shape"),
+        (
+            lambda: ciqp.ConditionalModel(ciqp.Ansatz.complete(4), y_encoder(2, 3)),
+            "ansatz acts on 4 qubits",
+        ),
+        (
+            lambda: ciqp.ConditionalModel(
+                ciqp.Ansatz.complete(3), y_encoder(2, 3), n_visible=4
+            ),
+            "n_visible must be between",
+        ),
+        # A float would be truncated silently.
+        (
+            lambda: ciqp.ConditionalModel(
+                ciqp.Ansatz.complete(3), y_encoder(2, 3), n_visible=2.5
+            ),
+            "n_visible must be an integer",
+        ),
+    ],
+)
+def test_constructors_reject_invalid_inputs(build, match) -> None:
+    with pytest.raises(ValueError, match=match):
+        build()
 
 
 def test_ancilla_support_marks_rows_touching_ancillas() -> None:
     generators = np.asarray(ciqp.Ansatz.complete(4).generators)
     support = ancilla_support(generators, n_visible=2)
-    assert support.shape == (generators.shape[0],)
-    expected = np.any(generators[:, 2:] != 0, axis=1)
-    assert np.array_equal(support, expected)
-    with pytest.raises(ValueError, match="shape"):
-        ancilla_support(np.zeros(3), 1)
-    with pytest.raises(ValueError, match="n_visible"):
-        ancilla_support(generators, 5)
+    assert np.array_equal(support, np.any(generators[:, 2:] != 0, axis=1))
+    assert not ancilla_support(generators, n_visible=4).any()
 
 
-def test_pad_visible_masks_pads_and_validates() -> None:
-    masks = np.array([[1.0, 0.0]])
-    padded = np.asarray(pad_visible_masks(masks, 2))
+def test_pad_visible_masks_pads_with_ancilla_zeros() -> None:
+    padded = np.asarray(pad_visible_masks(np.array([[1.0, 0.0]]), 2))
     assert np.array_equal(padded, [[1.0, 0.0, 0.0, 0.0]])
     assert np.array_equal(
         np.asarray(pad_visible_masks(np.array([1.0, 1.0]), 0)),
         [[1.0, 1.0]],
     )
-    with pytest.raises(ValueError, match="nonnegative"):
-        pad_visible_masks(masks, -1)
-    with pytest.raises(ValueError, match="shape"):
-        pad_visible_masks(np.zeros((2, 2, 2)), 1)
-
-
-def test_ancilla_support_without_ancillas_is_empty() -> None:
-    ansatz = ciqp.Ansatz.complete(3)
-    support = ancilla_support(ansatz.generators, n_visible=3)
-    assert not support.any()
 
 
 def test_model_exposes_the_visible_ancilla_split() -> None:
-    encoders = ciqp.AngleEncoder(
-        np.zeros((2, 1, 3)),
-        axes=("YYY",),
-    )
-    model = ciqp.ConditionalModel(ciqp.Ansatz.complete(3), encoders, n_visible=2)
+    encoder = y_encoder(2, 3)
+    model = ciqp.ConditionalModel(ciqp.Ansatz.complete(3), encoder, n_visible=2)
     assert model.n_qubits == 3
     assert model.visible == 2
     assert model.n_ancillas == 1
-    full = ciqp.ConditionalModel(ciqp.Ansatz.complete(3), encoders)
+    full = ciqp.ConditionalModel(ciqp.Ansatz.complete(3), encoder)
     assert full.visible == 3
     assert full.n_ancillas == 0
+    integral = ciqp.ConditionalModel(
+        ciqp.Ansatz.complete(3), encoder, n_visible=np.int64(2)
+    )
+    assert integral.visible == 2
 
 
-def test_model_estimate_pauli_z_delegates_to_the_estimator() -> None:
-    angles = np.random.default_rng(5).uniform(0.4, 2.2, size=(2, 3))
-    encoder = ciqp.AngleEncoder(angles[:, None, :], axes=("YYY",))
-    model = ciqp.ConditionalModel(ciqp.Ansatz.complete(3), encoder, n_visible=2)
+@pytest.fixture
+def ancilla_model() -> ciqp.ConditionalModel:
+    angles = np.random.default_rng(5).uniform(0.4, 2.2, size=(2, 1, 3))
+    encoder = ciqp.AngleEncoder(angles, axes=("YYY",))
+    return ciqp.ConditionalModel(ciqp.Ansatz.complete(3), encoder, n_visible=2)
+
+
+def test_model_estimate_pauli_z_delegates_to_the_estimator(ancilla_model) -> None:
+    model = ancilla_model
     params = np.zeros(model.ansatz.n_parameters)
     masks = np.array([[1.0, 0.0], [0.0, 1.0]])
-    key = jax.random.PRNGKey(6)
-
-    direct = estimate_pauli_z(
-        params,
-        model.generators,
-        encoder,
-        masks,
-        key=key,
-        n_samples=64,
-        precision="bf16",
-    )
-    via_model = model.estimate_pauli_z(
-        params,
-        masks,
-        key=key,
-        n_samples=64,
-        precision="bf16",
-    )
+    options = {"key": jax.random.PRNGKey(6), "n_samples": 64, "precision": "bf16"}
+    direct = estimate_pauli_z(params, model.generators, model.encoder, masks, **options)
+    via_model = model.estimate_pauli_z(params, masks, **options)
     assert np.array_equal(np.asarray(via_model.values), np.asarray(direct.values))
 
 
-def test_model_mmd_delegates_and_validates_the_target_width() -> None:
-    angles = np.random.default_rng(7).uniform(0.4, 2.2, size=(2, 3))
-    encoder = ciqp.AngleEncoder(angles[:, None, :], axes=("YYY",))
-    model = ciqp.ConditionalModel(ciqp.Ansatz.complete(3), encoder, n_visible=2)
+def test_model_mmd_delegates_and_validates_the_target_width(ancilla_model) -> None:
+    model = ancilla_model
     params = np.zeros(model.ansatz.n_parameters)
     targets = np.random.default_rng(8).integers(0, 2, size=(2, 16, 2)).astype(float)
     key = jax.random.PRNGKey(9)
-
+    options = {"sigmas": (1.0,), "n_observables": 8, "n_samples": 16}
     direct = mmd(
         params,
         model.generators,
-        encoder,
+        model.encoder,
         targets,
         key,
-        sigmas=(1.0,),
-        n_observables=8,
-        n_samples=16,
         precision="bf16",
+        **options,
     )
-    via_model = model.mmd(
-        params,
-        targets,
-        key,
-        sigmas=(1.0,),
-        n_observables=8,
-        n_samples=16,
-        precision="bf16",
-    )
+    via_model = model.mmd(params, targets, key, precision="bf16", **options)
     assert float(via_model.loss) == float(direct.loss)
 
     with pytest.raises(ValueError, match="targets have 3 visible qubits"):
-        model.mmd(
-            params,
-            np.zeros((2, 16, 3)),
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        )
+        model.mmd(params, np.zeros((2, 16, 3)), key, **options)

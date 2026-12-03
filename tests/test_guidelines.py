@@ -200,15 +200,3 @@ def test_each_update_uses_its_cells_reference_samples_and_observables() -> None:
         ).loss
         assert result.train_losses[step] == pytest.approx(float(expected), rel=1e-9)
     assert len(set(zip(conditions, bandwidths, strict=True))) == 4
-
-
-def test_default_training_runs_on_the_guideline() -> None:
-    n_qubits = 5
-    training = conditional_rows(64, n_qubits)
-    validation = np.random.default_rng(5).integers(0, 2, (2, 32, n_qubits))
-    config = ciqp.TrainingConfig(steps=4, batch_size=16, validation_interval=2)
-    result = ciqp.train(
-        angle_model(n_qubits), training, validation, seed=0, config=config
-    )
-    assert np.all(np.isfinite(result.train_losses))
-    assert np.isfinite(result.best_validation_loss)

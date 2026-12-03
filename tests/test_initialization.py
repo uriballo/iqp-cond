@@ -31,6 +31,10 @@ def test_single_body_parameters_follow_the_observed_marginals(
         row[qubit] = 1.0
         index = int(np.flatnonzero(np.all(generators == row, axis=1))[0])
         assert params[index] == pytest.approx(np.arcsin(np.sqrt(means[qubit])))
+    # Without ancillas the visible width defaults to the data width.
+    assert np.array_equal(
+        params, parameters_from_data(data, generators, n_visible=data.shape[1])
+    )
 
 
 def test_two_body_parameters_track_the_observed_covariance(
@@ -82,52 +86,32 @@ def test_ancilla_noise_is_confined_to_the_ancilla_support(
     assert np.any(params[support] != 0.0)
     # Seeded noise of width 0.01/sqrt(P) applies only on ancilla supports.
     assert np.max(np.abs(params[support])) < 0.05
+    repeat = parameters_from_data(data, ancilla_generators, n_visible=4, seed=11)
+    other = parameters_from_data(data, ancilla_generators, n_visible=4, seed=12)
+    assert np.array_equal(params, repeat)
+    assert not np.array_equal(params, other)
 
 
-def test_ancilla_initialization_is_deterministic_in_the_seed(
-    data: np.ndarray,
-) -> None:
-    ancilla_generators = np.asarray(ciqp.Ansatz.complete(6).generators)
-    first = parameters_from_data(data, ancilla_generators, n_visible=4, seed=7)
-    second = parameters_from_data(data, ancilla_generators, n_visible=4, seed=7)
-    other = parameters_from_data(data, ancilla_generators, n_visible=4, seed=8)
-    assert np.array_equal(first, second)
-    assert not np.array_equal(first, other)
-
-
-def test_parameters_from_data_defaults_to_no_ancillas(
-    data: np.ndarray,
-    generators: np.ndarray,
-) -> None:
-    assert np.array_equal(
-        parameters_from_data(data, generators),
-        parameters_from_data(data, generators, n_visible=data.shape[1]),
-    )
-
-
-def test_parameters_from_data_validates_the_split(
-    data: np.ndarray,
-    generators: np.ndarray,
-) -> None:
-    with pytest.raises(ValueError, match="n_visible must be between"):
-        parameters_from_data(data, generators, n_visible=0)
-    with pytest.raises(ValueError, match="data width must equal n_visible"):
-        parameters_from_data(data, generators, n_visible=3)
-
-
+@pytest.mark.parametrize(
+    ("data", "generators", "kwargs", "match"),
+    [
+        (np.zeros((4, 4)), None, {"n_visible": 0}, "n_visible must be between"),
+        (np.zeros((4, 4)), None, {"n_visible": 3}, "data width must equal n_visible"),
+        (np.zeros((0, 4)), None, {}, "non-empty rank-two"),
+        (np.full((4, 4), 0.5), None, {}, "data must contain only finite binary"),
+        (np.zeros((4, 5)), None, {}, "cover all visible data qubits"),
+        (np.zeros((4, 4)), np.nan, {}, "generators must contain only finite"),
+        (np.zeros((4, 4)), None, {"scale": -1.0}, "scale must be finite"),
+    ],
+)
 def test_parameters_from_data_validates_its_inputs(
-    generators: np.ndarray,
+    data, generators, kwargs, match
 ) -> None:
-    with pytest.raises(ValueError, match="non-empty rank-two"):
-        parameters_from_data(np.zeros((0, 4)), generators)
-    with pytest.raises(ValueError, match="data must contain only finite binary"):
-        parameters_from_data(np.full((4, 4), 0.5), generators)
-    with pytest.raises(ValueError, match="cover all visible data qubits"):
-        parameters_from_data(np.zeros((4, 5)), generators)
-    with pytest.raises(ValueError, match="generators must contain only finite"):
-        parameters_from_data(np.zeros((4, 4)), generators * np.nan)
-    with pytest.raises(ValueError, match="scale must be finite"):
-        parameters_from_data(np.zeros((4, 4)), generators, scale=-1.0)
+    rows = np.asarray(ciqp.Ansatz.complete(4).generators)
+    if generators is not None:
+        rows = rows * generators
+    with pytest.raises(ValueError, match=match):
+        parameters_from_data(data, rows, **kwargs)
 
 
 def test_random_parameters_are_normalized_gaussians() -> None:
