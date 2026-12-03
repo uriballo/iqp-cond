@@ -6,19 +6,9 @@ import numpy as np
 import pennylane as qml
 
 from .encoders import Encoder
-from .model import ConditionalModel
+from .model import ConditionalModel, _checked_params
 
 __all__ = ["build_qnode"]
-
-
-def _validate_params(model: ConditionalModel, params: np.ndarray) -> np.ndarray:
-    values = np.asarray(params, dtype=np.float64)
-    n_parameters = model.ansatz.n_parameters
-    if values.shape != (n_parameters,):
-        raise ValueError(f"params must have shape ({n_parameters},)")
-    if not np.isfinite(values).all():
-        raise ValueError("params must contain only finite values")
-    return values
 
 
 def _resolve_device(
@@ -87,7 +77,7 @@ def build_qnode(
     """Compile one condition's model circuit into a PennyLane QNode."""
     if not 0 <= condition < model.encoder.n_conditions:
         raise IndexError(f"condition {condition} outside the batch")
-    values = _validate_params(model, params)
+    values = _checked_params(model, params)
     resolved = _resolve_device(device or "lightning.qubit", model.n_qubits, seed)
     qnode = _qnode(model, values, condition, resolved, qml.sample)
     if shots is not None:
@@ -137,7 +127,7 @@ def _probabilities(
     device: str | qml.devices.Device = "lightning.qubit",
     seed: int | None = None,
 ) -> np.ndarray:
-    values = _validate_params(model, params)
+    values = _checked_params(model, params)
     order = _reverse_bits(np.arange(2**model.visible), model.visible)
     return np.stack(
         [

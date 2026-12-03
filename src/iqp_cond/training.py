@@ -18,7 +18,7 @@ from .encoders.base import check_condition_pytree, select_condition
 from .guidelines import guideline
 from .initialization import parameters_from_data
 from .loss import TargetMoments, mmd, prepare_mmd
-from .model import ConditionalModel
+from .model import ConditionalModel, _checked_params
 from .operators import OperatorBank, expected_mean_weight_sigmas, operator_bank
 
 __all__ = [
@@ -216,13 +216,7 @@ def _initial_parameters(
                 seed=seed,
             ),
         )
-    candidate = np.asarray(initial_params, dtype=np.float64)
-    if candidate.shape != (model.ansatz.n_parameters,):
-        raise ValueError(
-            f"initial_params must have shape {(model.ansatz.n_parameters,)}",
-        )
-    if not np.isfinite(candidate).all():
-        raise ValueError("initial_params must contain only finite values")
+    candidate = _checked_params(model, initial_params, "initial_params")
     return jnp.asarray(candidate, dtype=jnp.float64).copy()
 
 

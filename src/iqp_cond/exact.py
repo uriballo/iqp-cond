@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .encoders.base import ExactEncoder
-from .model import ConditionalModel
+from .model import ConditionalModel, _checked_params
 
 __all__ = ["probabilities", "walsh_hadamard"]
 
@@ -52,14 +52,7 @@ def probabilities(
         raise TypeError("the encoder must provide post_hadamard_amplitudes")
     if not jnp.issubdtype(jnp.dtype(dtype), jnp.complexfloating):
         raise ValueError(f"dtype must be a complex floating type, got {dtype!r}")
-    params_array = np.asarray(params, dtype=np.float64)
-    if params_array.shape != (model.ansatz.n_parameters,):
-        raise ValueError(
-            f"params must have shape {(model.ansatz.n_parameters,)}, "
-            f"got {params_array.shape}",
-        )
-    if not np.isfinite(params_array).all():
-        raise ValueError("params must contain only finite values")
+    params_array = _checked_params(model, params)
     n_qubits = model.n_qubits
     if n_qubits > 31:
         raise ValueError("exact probabilities index states with uint32, so n <= 31")

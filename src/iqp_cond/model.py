@@ -67,6 +67,20 @@ class Ansatz:
         return cls(generators=generators, name="complete")
 
 
+def _checked_params(
+    model: ConditionalModel, params: np.ndarray, name: str = "params"
+) -> np.ndarray:
+    values = np.asarray(params, dtype=np.float64)
+    if values.shape != (model.ansatz.n_parameters,):
+        raise ValueError(
+            f"{name} must have shape {(model.ansatz.n_parameters,)}, "
+            f"got {values.shape}",
+        )
+    if not np.isfinite(values).all():
+        raise ValueError(f"{name} must contain only finite values")
+    return values
+
+
 @dataclass(frozen=True)
 class ConditionalModel:
     """A shared IQP generator bank acting on a condition-dependent encoder."""
