@@ -150,18 +150,21 @@ def _flip_parities(
     supports: jnp.ndarray | None,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return which generators each mask flips, ``(masks, generators)``.
+    """Return which generators each mask flips, ``(generators, masks)``.
 
     Gathered, they come as uint8 zeros and ones, a quarter of float32's
     memory traffic; the matrix product gives them in the contraction's dtype.
+    Generators run along the rows, so the gradient with respect to the
+    weighted flips, which the backward product writes as ``(generators,
+    masks)``, reaches the parameters without a transpose.
     They depend on the masks only, so the loss builds them once per block of
     observables rather than once per block of samples.
     """
     if supports is None:
         dtype = arithmetic.dtype("gemm_accumulate")
-        return jnp.mod(masks.astype(dtype) @ generators.astype(dtype).T, 2.0)
-    padded = jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1)))
-    return jnp.sum(padded[:, supports], axis=-1, dtype=jnp.uint8) & 1
+        return jnp.mod(generators.astype(dtype) @ masks.astype(dtype).T, 2.0)
+    padded = jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1))).T
+    return jnp.sum(padded[supports], axis=1, dtype=jnp.uint8) & 1
 
 
 def _phase_differences(
@@ -186,10 +189,10 @@ def _phase_differences(
     sample_characters = _sample_characters(
         samples.reshape(-1, samples.shape[-1]), generators, supports, arithmetic
     )
-    weighted_flips = -2.0 * flip_parities.astype(dtype) * params.astype(dtype)[None, :]
-    phases = arithmetic.gemm(sample_characters, weighted_flips)
+    weighted_flips = -2.0 * flip_parities.astype(dtype) * params.astype(dtype)[:, None]
+    phases = arithmetic.gemm(sample_characters, weighted_flips.T)
     phases = checkpoint_name(arithmetic.round(phases, "phases"), "phases")
-    return phases.reshape(*leading, flip_parities.shape[0])
+    return phases.reshape(*leading, flip_parities.shape[1])
 
 
 def _trig(phases: jnp.ndarray, arithmetic: _Arithmetic, function) -> jnp.ndarray:
