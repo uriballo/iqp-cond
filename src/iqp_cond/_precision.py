@@ -106,14 +106,14 @@ def _mx_scale(blocks: jnp.ndarray, element: _ElementFormat) -> jnp.ndarray:
     return jnp.where(amax > 0, jnp.ldexp(jnp.ones_like(amax), exponent), 1.0)
 
 
-def _quantize_nvfp4(x: jnp.ndarray, key: jax.Array | None = None) -> jnp.ndarray:
-    fp4 = _ELEMENT_FORMATS["fp4_e2m1"]
+def _nvfp4_values(
+    x: jnp.ndarray, key: jax.Array | None = None
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    fp4 = replace(_ELEMENT_FORMATS["fp4_e2m1"], overflow="saturate")
     blocks = _to_blocks(x, 16)
     tensor_scale, block_scale = _nvfp4_scales(blocks)
-    elements = _round(
-        blocks * tensor_scale / block_scale, replace(fp4, overflow="saturate"), key
-    )
-    return _from_blocks(elements * block_scale / tensor_scale, x.shape[-1])
+    elements = _round(blocks * tensor_scale / block_scale, fp4, key)
+    return _from_blocks(elements * block_scale, x.shape[-1]), tensor_scale
 
 
 def _nvfp4_scales(blocks: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -133,7 +133,8 @@ def quantize(
     if name in _MX_FORMATS:
         return _quantize_mx(x, _ELEMENT_FORMATS[_MX_FORMATS[name]], key)
     if name == "nvfp4":
-        return _quantize_nvfp4(x, key)
+        values, tensor_scale = _nvfp4_values(x, key)
+        return values / tensor_scale
     fmt = _ELEMENT_FORMATS[name]
     if not fmt.amax_scaled:
         return _round(x, fmt, key)
@@ -169,6 +170,7 @@ def accumulate(x: jnp.ndarray, name: str) -> jnp.ndarray:
 _KNOBS = ("gemm_inputs", "gemm_accumulate", "phases", "statistics", "ratios")
 _OPTIONAL_KNOBS = ("cosines", "phase_gradient", "backward_accumulate")
 _BACKWARD_KNOBS = ("phase_gradient", "backward_accumulate")
+_UNROUNDED = (None, "fp64", "fp32")
 _BLOCK_FORMATS = (*_MX_FORMATS, "nvfp4")
 FORMATS = ("fp64", "fp32", *_ELEMENT_FORMATS, *_BLOCK_FORMATS)
 
@@ -229,9 +231,7 @@ class Precision:
                     f"those; got {self.rounding!r}"
                 )
             unrounded = [
-                knob
-                for knob in self.rounding
-                if self.format_of(knob) in (None, "fp64", "fp32")
+                knob for knob in self.rounding if self.format_of(knob) in _UNROUNDED
             ]
             if unrounded:
                 raise ValueError(
@@ -251,11 +251,7 @@ class Precision:
                 )
             for knob in ("gemm_accumulate", "backward_accumulate"):
                 name = self.format_of(knob)
-                if self.accumulation == "blocked" and name not in (
-                    None,
-                    "fp64",
-                    "fp32",
-                ):
+                if self.accumulation == "blocked" and name not in _UNROUNDED:
                     raise ValueError(
                         f"native products accumulate in fp32, so {knob}={name!r} "
                         "needs accumulation='hardware', which rounds the fp32 sum "
@@ -321,41 +317,24 @@ def resolve_precision(value: str | Precision) -> Precision:
 
 
 @cache
-def _rounder(name: str, variant: str, scaling: str = "amax", native: bool = False):
+def _rounder(name: str, variant: str, scaling: str, native: bool):
 
-    def round_(x):
-        return _cast(x, name, scaling) if native else quantize(x, name, scaling=scaling)
-
-    @jax.custom_vjp
-    def rounded(x):
-        return round_(x)
-
-    def forward(x):
-        return round_(x), None
-
-    def backward(_, cotangent):
-        if variant == "split":
-            return (cotangent,)
-        return (round_(cotangent),)
-
-    rounded.defvjp(forward, backward)
-    return rounded
-
-
-@cache
-def _stochastic_rounder(name: str, variant: str, scaling: str = "amax"):
+    def round_(x, key):
+        return _cast(x, name, scaling) if native else quantize(x, name, key, scaling)
 
     @jax.custom_vjp
     def rounded(x, key):
-        return quantize(x, name, key, scaling)
+        return round_(x, key)
 
     def forward(x, key):
-        return quantize(x, name, key, scaling), key
+        return round_(x, key), key
 
     def backward(key, cotangent):
         if variant == "split":
             return cotangent, None
-        return quantize(cotangent, name, jax.random.fold_in(key, 1), scaling), None
+        return round_(
+            cotangent, None if key is None else jax.random.fold_in(key, 1)
+        ), None
 
     rounded.defvjp(forward, backward)
     return rounded
@@ -392,11 +371,7 @@ def _contraction(
     def backward(residual, cotangent):
         characters, gradient_key, accumulate_key = residual
         cotangent = rounded(cotangent.T, phase_gradient, gradient_key).T
-        if accumulation == "blocked" and backward_accumulate not in (
-            None,
-            "fp64",
-            "fp32",
-        ):
+        if accumulation == "blocked" and backward_accumulate not in _UNROUNDED:
             flips_cotangent = _blocked_product(
                 cotangent.T, characters.T, backward_accumulate
             )
@@ -459,7 +434,7 @@ def _fp32(x: jnp.ndarray) -> jnp.ndarray:
     return jax.lax.optimization_barrier(y) if x.dtype == jnp.float64 else y
 
 
-def _cast(x: jnp.ndarray, name: str, scaling: str = "amax") -> jnp.ndarray:
+def _cast(x: jnp.ndarray, name: str, scaling: str) -> jnp.ndarray:
     if name == "fp64":
         return x
     if name == "fp32":
@@ -486,15 +461,6 @@ def _has_product(name: str) -> bool:
     return float(capability) >= _FAST_PRODUCT[name]
 
 
-def _warn_upcast(knob: str, name: str) -> None:
-    device = jax.devices()[0].device_kind
-    warnings.warn(
-        f"native arithmetic: {knob}={name!r} has no fast product on {device}; it "
-        f"rounds to {name} and multiplies in fp32, exact but not faster",
-        stacklevel=4,
-    )
-
-
 def _native_dot(
     characters: jnp.ndarray,
     x: jnp.ndarray,
@@ -504,22 +470,18 @@ def _native_dot(
     fast: bool,
 ) -> jnp.ndarray:
     wide = x.dtype
-    if dimensions == _BACKWARD and name in _BLOCK_FORMATS:
-        if fast:
-            return _scaled_product(characters.T, x.T, name).astype(wide)
-        if name == "nvfp4" and wide == jnp.float32:
-            return _nvfp4_bf16_product(characters.T, x.T)
-        x = _cast(x.T, name, scaling).T
-        return jax.lax.dot_general(
-            characters.astype(wide), x, dimensions, precision=jax.lax.Precision.HIGHEST
-        )
+    backward_blocks = dimensions == _BACKWARD and name in _BLOCK_FORMATS
+    if fast and name in _SCALED:
+        if backward_blocks:
+            characters, x = characters.T, x.T
+        return _scaled_product(characters, x, name).astype(wide)
+    if backward_blocks and name == "nvfp4" and wide == jnp.float32:
+        return _nvfp4_bf16_product(characters.T, x.T)
     if not fast:
-        x = _cast(x, name, scaling)
+        x = _cast(x.T, name, scaling).T if backward_blocks else _cast(x, name, scaling)
         return jax.lax.dot_general(
             characters.astype(wide), x, dimensions, precision=jax.lax.Precision.HIGHEST
         )
-    if name in _SCALED:
-        return _scaled_product(characters, x, name)
     if name == "tf32":
         # Rounded to tf32 first, the inputs pass the tensor cores' conversion unchanged.
         product = jax.lax.dot_general(
@@ -541,11 +503,11 @@ def _native_dot(
     return product.astype(wide) / scale
 
 
-def _scaled_operand(
-    x: jnp.ndarray, name: str
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray | float]:
+def _scaled_product(
+    characters: jnp.ndarray, flips: jnp.ndarray, name: str
+) -> jnp.ndarray:
     element, scale_type, size = _SCALED[name]
-    blocks = _to_blocks(x, size)
+    blocks = _to_blocks(flips, size)
     if name == "nvfp4":
         tensor_scale, scales = _nvfp4_scales(blocks)
         blocks = blocks * tensor_scale
@@ -555,38 +517,24 @@ def _scaled_operand(
     limit = float(jnp.finfo(element).max)
     # Clipped first, the saturating cast cannot overflow.
     elements = jnp.clip(blocks / scales, -limit, limit).astype(element)
-    return (
-        elements.reshape(*x.shape[:-1], -1),
-        scales[..., 0].astype(scale_type),
-        tensor_scale,
+    elements = elements.reshape(*flips.shape[:-1], -1)
+    signs = jnp.pad(
+        characters, ((0, 0), (0, elements.shape[-1] - characters.shape[-1]))
     )
-
-
-def _scaled_product(
-    characters: jnp.ndarray, flips: jnp.ndarray, name: str
-) -> jnp.ndarray:
-    elements, scales, tensor_scale = _scaled_operand(flips, name)
-    width = elements.shape[-1]
-    signs = jnp.pad(characters, ((0, 0), (0, width - characters.shape[-1])))
-    element, scale_type, _ = _SCALED[name]
-    ones = jnp.ones((signs.shape[0], scales.shape[-1]), scale_type)
+    ones = jnp.ones((signs.shape[0], scales.shape[-2]), scale_type)
     product = jax.nn.scaled_matmul(
         signs.astype(element)[None],
         elements[None],
         ones[None],
-        scales[None],
+        scales[None, ..., 0].astype(scale_type),
         preferred_element_type=jnp.float32,
     )[0]
     return jnp.where(jnp.isnan(flips).any(axis=-1), jnp.nan, product / tensor_scale)
 
 
 def _nvfp4_bf16_product(characters: jnp.ndarray, flips: jnp.ndarray) -> jnp.ndarray:
-    fp4 = replace(_ELEMENT_FORMATS["fp4_e2m1"], overflow="saturate")
-    blocks = _to_blocks(flips, 16)
-    tensor_scale, block_scale = _nvfp4_scales(blocks)
-    elements = _round(blocks * tensor_scale / block_scale, fp4)
     # Without the tensor scale an NVFP4 value has six significant bits, exact in bf16.
-    values = _from_blocks(elements * block_scale, flips.shape[-1])
+    values, tensor_scale = _nvfp4_values(flips)
     product = jnp.matmul(
         characters.astype(jnp.bfloat16),
         values.astype(jnp.bfloat16).T,
@@ -671,90 +619,77 @@ class _Arithmetic:
             return x.astype(jnp.float64)
         if name == "fp32":
             return _fp32(x)
-        variant, scaling = self.precision.variant, self.precision.scaling
-        if self._native:
-            return _rounder(name, variant, scaling, native=True)(x)
-        key = self._site_key(knob)
-        if key is None:
-            return _rounder(name, variant, scaling)(x)
-        return _stochastic_rounder(name, variant, scaling)(x, key)
+        precision = self.precision
+        rounder = _rounder(name, precision.variant, precision.scaling, self._native)
+        return rounder(x, self._site_key(knob))
 
     def gemm(self, characters: jnp.ndarray, flips: jnp.ndarray) -> jnp.ndarray:
+        precision = self.precision
+        dtype = self.dtype("gemm_accumulate")
+        low = precision.gemm_accumulate not in _UNROUNDED
+        blocked = low and precision.accumulation == "blocked"
         if self._native:
-            return self._native_gemm(characters, flips)
-        precision = self.precision
-        name = precision.gemm_accumulate
-        blocked = name not in ("fp64", "fp32") and precision.accumulation == "blocked"
-        with_backward = any(
-            getattr(precision, knob) is not None for knob in _BACKWARD_KNOBS
-        )
-        if blocked or with_backward:
-            return self._gemm_with_backward(characters, flips, blocked, with_backward)
-        flips = self.round(flips, "gemm_inputs")
-        if name == "fp64":
-            return characters.astype(jnp.float64) @ flips.astype(jnp.float64).T
-        product = jnp.matmul(
-            characters.astype(jnp.float32),
-            flips.astype(jnp.float32).T,
-            precision=jax.lax.Precision.HIGHEST,
-        )
-        return product if name == "fp32" else self.round(product, "gemm_accumulate")
-
-    def _native_gemm(self, characters: jnp.ndarray, flips: jnp.ndarray) -> jnp.ndarray:
-        precision = self.precision
-        dtype = self.dtype("gemm_accumulate")
-        fast = {}
-        for knob in ("gemm_inputs", "phase_gradient"):
-            name = precision.format_of(knob)
-            low = dtype == jnp.float32 and name not in (None, "fp64", "fp32")
-            fast[knob] = low and _has_product(name)
-            if low and not fast[knob] and (knob, name) != ("phase_gradient", "nvfp4"):
-                _warn_upcast(knob, name)
-        contract = _native_contraction(
-            precision.gemm_inputs,
-            precision.phase_gradient,
-            precision.backward_accumulate,
-            precision.variant,
-            precision.scaling,
-            fast["gemm_inputs"],
-            fast["phase_gradient"],
-        )
-        product = contract(characters, flips.astype(dtype))
-        if precision.gemm_accumulate in ("fp64", "fp32"):
-            return product
-        return self.round(product, "gemm_accumulate")
-
-    def _gemm_with_backward(
-        self,
-        characters: jnp.ndarray,
-        flips: jnp.ndarray,
-        blocked: bool,
-        with_backward: bool,
-    ) -> jnp.ndarray:
-        precision = self.precision
-        dtype = self.dtype("gemm_accumulate")
-        flips = self.round(flips, "gemm_inputs").astype(dtype)
-        name = precision.gemm_accumulate
-        backward_accumulate = precision.backward_accumulate
-        if backward_accumulate is None and blocked and precision.variant == "uniform":
-            backward_accumulate = name
-        contract = _contraction(
-            name if blocked else None,
-            precision.phase_gradient,
-            backward_accumulate,
-            precision.accumulation,
-            precision.scaling,
-        )
-        keys = (None, None)
-        if with_backward:
-            keys = (
-                self._site_key("phase_gradient"),
-                self._site_key("backward_accumulate"),
+            fast = {}
+            for knob in ("gemm_inputs", "phase_gradient"):
+                name = precision.format_of(knob)
+                narrow = dtype == jnp.float32 and name not in _UNROUNDED
+                fast[knob] = narrow and _has_product(name)
+                if (
+                    narrow
+                    and not fast[knob]
+                    and (knob, name) != ("phase_gradient", "nvfp4")
+                ):
+                    warnings.warn(
+                        f"native arithmetic: {knob}={name!r} has no fast product on "
+                        f"{jax.devices()[0].device_kind}; it rounds to {name} and "
+                        "multiplies in fp32, exact but not faster",
+                        stacklevel=2,
+                    )
+            contract = _native_contraction(
+                precision.gemm_inputs,
+                precision.phase_gradient,
+                precision.backward_accumulate,
+                precision.variant,
+                precision.scaling,
+                fast["gemm_inputs"],
+                fast["phase_gradient"],
             )
-        product = contract(characters.astype(dtype), flips, *keys)
-        if name not in ("fp64", "fp32") and not blocked:
-            return self.round(product, "gemm_accumulate")
-        return product
+            product = contract(characters, flips.astype(dtype))
+        else:
+            characters = characters.astype(dtype)
+            flips = self.round(flips, "gemm_inputs").astype(dtype)
+            with_backward = any(
+                getattr(precision, knob) is not None for knob in _BACKWARD_KNOBS
+            )
+            if blocked or with_backward:
+                backward_accumulate = precision.backward_accumulate
+                if (
+                    backward_accumulate is None
+                    and blocked
+                    and precision.variant == "uniform"
+                ):
+                    backward_accumulate = precision.gemm_accumulate
+                contract = _contraction(
+                    precision.gemm_accumulate if blocked else None,
+                    precision.phase_gradient,
+                    backward_accumulate,
+                    precision.accumulation,
+                    precision.scaling,
+                )
+                keys = (None, None)
+                if with_backward:
+                    keys = (
+                        self._site_key("phase_gradient"),
+                        self._site_key("backward_accumulate"),
+                    )
+                product = contract(characters, flips, *keys)
+            else:
+                product = jnp.matmul(
+                    characters, flips.T, precision=jax.lax.Precision.HIGHEST
+                )
+        return (
+            self.round(product, "gemm_accumulate") if low and not blocked else product
+        )
 
     def sum(self, x: jnp.ndarray, axis: int) -> jnp.ndarray:
         name = self.precision.statistics
