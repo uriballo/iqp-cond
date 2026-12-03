@@ -15,11 +15,11 @@ inside the functions, because importing :mod:`iqp_cond` must not import it.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import jax
 import numpy as np
+from jax.scipy.stats import chi2
 
 from .encoders import Encoder
 from .encoders.base import check_condition_pytree, select_condition
@@ -85,41 +85,6 @@ class EncoderCheck:
         return "\n".join(lines)
 
 
-def _sci(value: float) -> str:
-    """Format a value for failure messages."""
-    return f"{value:.3e}"
-
-
-def _chi_square_sf(statistic: float, dof: int) -> float:
-    """Return ``P(X >= statistic)`` for a chi-square variable with ``dof`` degrees.
-
-    Campbell's closed form evaluated in float64, with each series term formed in
-    log space so large statistics cannot overflow.
-    """
-    if dof <= 0:
-        return 1.0
-    half = 0.5 * statistic
-    if dof % 2 == 0:
-        total = 0.0
-        log_term = -half
-        for order in range(dof // 2):
-            if order:
-                log_term += np.log(half) - np.log(order)
-            if np.isfinite(log_term):
-                total += float(np.exp(log_term))
-        return total
-    total = float(math.erfc(math.sqrt(half)))
-    exponent = 0.5
-    log_gamma = float(np.log(0.5 * np.sqrt(np.pi)))
-    for _ in range((dof - 1) // 2):
-        log_term = -half + exponent * np.log(half) - log_gamma
-        if np.isfinite(log_term):
-            total += float(np.exp(log_term))
-        exponent += 1.0
-        log_gamma += float(np.log(exponent))
-    return total
-
-
 def _goodness_of_fit(observed: np.ndarray, expected: np.ndarray) -> float:
     """Upper-tail p-value of a chi-square comparison, zero for impossible draws."""
     if np.any((expected <= 0.0) & (observed > 0.0)):
@@ -130,7 +95,7 @@ def _goodness_of_fit(observed: np.ndarray, expected: np.ndarray) -> float:
     statistic = float(
         np.sum((observed[usable] - expected[usable]) ** 2 / expected[usable]),
     )
-    return _chi_square_sf(statistic, int(usable.sum()) - 1)
+    return float(chi2.sf(statistic, int(usable.sum()) - 1))
 
 
 def _law_p_values(
@@ -454,7 +419,7 @@ def check_encoder(
         if repeat_error > 1e-9:
             failures.append(
                 "the preparation is not reproducible: rebuilding it changed the "
-                f"reference state by {_sci(repeat_error)}",
+                f"reference state by {repeat_error:.3e}",
             )
 
     probes = _probe_rows(n_qubits, states, probes_per_condition, seed)
@@ -479,12 +444,12 @@ def check_encoder(
         if ratio_error > rtol:
             failures.append(
                 "amplitude_ratios disagrees with the preparation: worst relative "
-                f"error {_sci(ratio_error)} exceeds rtol={rtol:g}",
+                f"error {ratio_error:.3e} exceeds rtol={rtol:g}",
             )
         if empty_error > 1e-12:
             failures.append(
                 "amplitude_ratios is not one for the empty mask: worst deviation "
-                f"{_sci(empty_error)}",
+                f"{empty_error:.3e}",
             )
         if ratio_skipped:
             notes.append(
@@ -525,7 +490,7 @@ def check_encoder(
                 if sampling_p < p_min:
                     failures.append(
                         "sample does not follow the preparation's Born law: "
-                        f"worst chi-square p-value {_sci(sampling_p)} is below "
+                        f"worst chi-square p-value {sampling_p:.3e} is below "
                         f"p_min={p_min:g}",
                     )
 
@@ -559,7 +524,7 @@ def check_encoder(
                 if exact_error > 1e-12:
                     failures.append(
                         "post_hadamard_amplitudes disagrees with the "
-                        f"preparation: max |dpsi| {_sci(exact_error)}",
+                        f"preparation: max |dpsi| {exact_error:.3e}",
                     )
 
     return EncoderCheck(
