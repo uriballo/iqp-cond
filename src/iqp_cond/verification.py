@@ -387,33 +387,33 @@ def check_encoder(
     else:
         notes.append("preparation does not reject a condition outside the batch")
 
+    nan = float("nan")
+    report = dict(
+        n_qubits=n_qubits,
+        n_conditions=n_conditions,
+        n_samples=n_samples,
+        probes=probes_per_condition,
+        ratio_error=nan,
+        ratio_entries=0,
+        ratio_skipped=0,
+        sampling_p_value=nan,
+        tv_distance=nan,
+        preparation_ops=queued,
+        preparation_gates=gates,
+        preparation_repeat_error=nan,
+        exact_state_error=None,
+    )
     try:
         states = _reference_states(encoder, n_qubits, n_conditions)
     except Exception as error:
         failures.append(f"preparation: the reference circuit failed: {error!r}")
-        return EncoderCheck(
-            n_qubits=n_qubits,
-            n_conditions=n_conditions,
-            n_samples=n_samples,
-            probes=probes_per_condition,
-            ratio_error=float("nan"),
-            ratio_entries=0,
-            ratio_skipped=0,
-            sampling_p_value=float("nan"),
-            tv_distance=float("nan"),
-            preparation_ops=queued,
-            preparation_gates=gates,
-            preparation_repeat_error=float("nan"),
-            exact_state_error=None,
-            failures=tuple(failures),
-            notes=tuple(notes),
-        )
+        return EncoderCheck(**report, failures=tuple(failures), notes=tuple(notes))
 
     try:
         repeated = _reference_states(encoder, n_qubits, n_conditions)
     except Exception as error:
         failures.append(f"preparation: rebuilding the circuit failed: {error!r}")
-        repeat_error = float("nan")
+        repeat_error = nan
     else:
         repeat_error = float(np.abs(states - repeated).max())
         if repeat_error > 1e-9:
@@ -424,9 +424,7 @@ def check_encoder(
 
     probes = _probe_rows(n_qubits, states, probes_per_condition, seed)
     masks = _probe_masks(n_qubits, n_masks, seed)
-    ratio_error = float("nan")
-    ratio_entries = 0
-    ratio_skipped = 0
+    ratio_error, ratio_entries, ratio_skipped = nan, 0, 0
     ratios_available = False
     try:
         ratio_error, ratio_entries, ratio_skipped, empty_error = _ratio_report(
@@ -462,8 +460,7 @@ def check_encoder(
         samples = np.asarray(encoder.sample(jax.random.PRNGKey(seed), n_samples))
     except Exception as error:
         failures.append(f"sample: {error!r}")
-    sampling_p = float("nan")
-    tv_distance = float("nan")
+    sampling_p = tv_distance = nan
     if samples is not None:
         contract = _sample_failures(
             samples,
@@ -527,23 +524,16 @@ def check_encoder(
                         f"preparation: max |dpsi| {exact_error:.3e}",
                     )
 
-    return EncoderCheck(
-        n_qubits=n_qubits,
-        n_conditions=n_conditions,
-        n_samples=n_samples,
-        probes=probes_per_condition,
+    report.update(
         ratio_error=ratio_error,
         ratio_entries=ratio_entries,
         ratio_skipped=ratio_skipped,
         sampling_p_value=sampling_p,
         tv_distance=tv_distance,
-        preparation_ops=queued,
-        preparation_gates=gates,
         preparation_repeat_error=repeat_error,
         exact_state_error=exact_error,
-        failures=tuple(failures),
-        notes=tuple(notes),
     )
+    return EncoderCheck(**report, failures=tuple(failures), notes=tuple(notes))
 
 
 def _restriction_report(
