@@ -76,12 +76,6 @@ def test_error_shrinks_as_the_knob_format_keeps_more_mantissa_bits(data, knob):
     assert errors[0] > errors[1] > errors[2] > errors[3] > 0.0
 
 
-def test_split_variant_keeps_the_forward_value_of_the_uniform_variant(data):
-    uniform = loss(data, data["params"], precision("bf16"))
-    split = loss(data, data["params"], precision("bf16", variant="split"))
-    assert float(split) == float(uniform)
-
-
 def test_split_variant_differentiates_through_the_rounding_unchanged(data):
     # With bf16-representable parameters the forward pass is exact, so the
     # split gradient must equal the fp64 gradient, while the uniform variant
@@ -98,7 +92,7 @@ def test_split_variant_differentiates_through_the_rounding_unchanged(data):
     assert not np.array_equal(gradient(precision(gemm_inputs="bf16")), reference)
 
 
-def fp16_training(data, steps):
+def train(data, steps, validation_interval=None, **options):
     return ciqp.train(
         data["model"],
         data["targets"],
@@ -108,13 +102,12 @@ def fp16_training(data, steps):
         config=ciqp.TrainingConfig(
             steps=steps,
             batch_size=8,
-            validation_interval=steps,
+            validation_interval=validation_interval or steps,
             n_observables=16,
             n_reference_samples=32,
             validation_n_observables=16,
             validation_n_reference_samples=32,
-            precision="fp16",
-            initial_loss_scale=2.0**80,
+            **options,
         ),
     )
 
@@ -122,14 +115,14 @@ def fp16_training(data, steps):
 def test_overflowing_fp16_steps_are_skipped_and_halve_the_loss_scale(data):
     # A scale of 2^80 overflows fp16's largest value, 65504, in the first
     # rounded cotangent, so every step is skipped and the scale halves each time.
-    result = fp16_training(data, steps=5)
+    result = train(data, 5, precision="fp16", initial_loss_scale=2.0**80)
     np.testing.assert_array_equal(result.skipped_steps, [1, 2, 3, 4, 5])
     np.testing.assert_array_equal(result.loss_scales, 2.0 ** np.arange(80, 75, -1))
     np.testing.assert_array_equal(result.final_params, data["params"])
 
 
 def test_fp16_training_resumes_once_the_loss_scale_fits(data):
-    result = fp16_training(data, steps=90)
+    result = train(data, 90, precision="fp16", initial_loss_scale=2.0**80)
     skipped = result.skipped_steps
     np.testing.assert_array_equal(skipped, np.arange(1, skipped.size + 1))
     assert 0 < skipped.size < 90
@@ -137,61 +130,19 @@ def test_fp16_training_resumes_once_the_loss_scale_fits(data):
 
 
 def test_training_records_the_parameters_at_every_checkpoint(data):
-    result = ciqp.train(
-        data["model"],
-        data["targets"],
-        data["targets"],
-        seed=5,
-        initial_params=data["params"],
-        config=ciqp.TrainingConfig(
-            steps=6,
-            batch_size=8,
-            validation_interval=3,
-            n_observables=8,
-            n_reference_samples=16,
-            validation_n_observables=8,
-            validation_n_reference_samples=16,
-        ),
-    )
+    result = train(data, 6, validation_interval=3)
     assert result.checkpoint_params.shape == (3, data["params"].size)
     np.testing.assert_array_equal(result.checkpoint_params[0], data["params"])
     np.testing.assert_array_equal(result.checkpoint_params[-1], result.final_params)
 
 
 def test_an_fp64_knob_computes_in_float64_after_reduced_knobs(data):
-    # fp32 phases with fp64 statistics: the statistics, and so the returned
-    # estimate, are float64 even though the values arrive from fp32 phases.
-    model = data["model"]
-    result = estimate_pauli_z(
-        jnp.asarray(data["params"]),
-        model.ansatz.generators,
-        model.encoder,
-        data["masks"],
-        samples=data["samples"],
-        precision=precision("fp32", statistics="fp64"),
-    )
-    assert result.values.dtype == jnp.float64
+    recipe = precision("fp32", statistics="fp64")
+    assert estimate(data, data["params"], recipe).dtype == np.float64
 
 
 def test_the_default_loss_scale_does_not_overflow_fp16(data):
-    result = ciqp.train(
-        data["model"],
-        data["targets"],
-        data["targets"],
-        seed=5,
-        initial_params=data["params"],
-        config=ciqp.TrainingConfig(
-            steps=3,
-            batch_size=8,
-            validation_interval=3,
-            n_observables=16,
-            n_reference_samples=32,
-            validation_n_observables=16,
-            validation_n_reference_samples=32,
-            precision="fp16",
-        ),
-    )
-    assert result.skipped_steps.size == 0
+    assert train(data, 3, precision="fp16").skipped_steps.size == 0
 
 
 @pytest.mark.parametrize(

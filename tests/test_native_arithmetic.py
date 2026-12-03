@@ -78,6 +78,11 @@ def data() -> dict:
     return inputs()
 
 
+@pytest.fixture(scope="module")
+def exact(data):
+    return value_and_gradient(data, "fp64")
+
+
 def value_and_gradient(data, recipe, n_samples=64):
     model = data["model"]
 
@@ -135,13 +140,13 @@ SETTINGS = {
 
 
 @pytest.mark.parametrize("setting", SETTINGS)
-def test_a_native_step_matches_the_emulated_step(data, setting):
+def test_a_native_step_matches_the_emulated_step(data, exact, setting):
     knobs = SETTINGS[setting]
     emulated_loss, emulated_gradient = value_and_gradient(data, precision(**knobs))
     native_loss, native_gradient = value_and_gradient(
         data, precision(**knobs, arithmetic="native")
     )
-    exact_loss, exact_gradient = value_and_gradient(data, "fp64")
+    exact_loss, exact_gradient = exact
     # The rounded values agree; only the order of the fp32 sums differs, far
     # below the rounding error of the formats themselves.
     rounding = float(jnp.linalg.norm(emulated_gradient - exact_gradient))
@@ -186,24 +191,18 @@ def test_a_format_without_a_native_product_warns_and_stays_exact(data, name):
 
 def test_a_step_without_the_nvfp4_product_matches_one_with_it(data, monkeypatch):
     """The recipe's NVFP4 backward input on a device without NVFP4's product
-    (the L40S, say) gives the CPU's native step bit for bit, without a warning.
+    (the L40S, say) gives the CPU's native step bit for bit.  Neither warns.
     75 samples leave a partial last block of 16."""
     recipe = precision(**RECIPE | dict(phase_gradient="nvfp4"), arithmetic="native")
-    with_product = value_and_gradient(data, recipe, n_samples=75)
-    monkeypatch.setattr(
-        "iqp_cond._precision._has_product", lambda name: name != "nvfp4"
-    )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        with_product = value_and_gradient(data, recipe, n_samples=75)
+        monkeypatch.setattr(
+            "iqp_cond._precision._has_product", lambda name: name != "nvfp4"
+        )
         without = value_and_gradient(data, recipe, n_samples=75)
     for a, b in zip(with_product, without, strict=True):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-
-
-def test_formats_with_a_native_product_do_not_warn_on_the_cpu(data):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        value_and_gradient(data, precision(**RECIPE, arithmetic="native"))
 
 
 @pytest.mark.parametrize("name", ["fp4_e2m1", "fp8_e4m3", "bf16"])

@@ -37,283 +37,127 @@ def y_layer(angles: np.ndarray) -> ciqp.AngleEncoder:
 SIGMAS = (1.0, 2.0, 4.0)
 
 
-def test_mmd_rejects_a_mismatched_bank() -> None:
-    rng = np.random.default_rng(0)
-    ansatz = ciqp.Ansatz.complete(4)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 4)))
-    targets = rng.integers(0, 2, size=(2, 16, 4)).astype(float)
-    bank = operator_bank(SIGMAS, 8, 3, 4, seed=0)  # three conditions, not two
-    with pytest.raises(ValueError, match="operator bank covers 3 conditions"):
-        mmd(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            targets,
+def problem(seed: int, n_qubits: int = 4, n_targets: int = 64):
+    """Ansatz, two-condition encoder, targets and parameters for one register."""
+    rng = np.random.default_rng(seed)
+    ansatz = ciqp.Ansatz.complete(n_qubits)
+    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, n_qubits)))
+    targets = rng.integers(0, 2, size=(2, n_targets, n_qubits)).astype(np.float64)
+    params = rng.normal(0.0, 0.3, size=ansatz.n_parameters)
+    return ansatz, encoders, targets, params
+
+
+ANSATZ, ENCODERS, TARGETS, _ = problem(0, n_targets=16)
+NARROW = y_layer(np.full((2, 3), 0.7))
+INVALID = {
+    "operator bank covers 3 conditions": dict(
+        bank=operator_bank(SIGMAS, 8, 3, 4, seed=0)
+    ),
+    "built for 5 visible qubits": dict(bank=operator_bank(SIGMAS, 8, 2, 5, seed=0)),
+    "covers 3 conditions": dict(encoders=y_layer(np.full((3, 4), 0.7))),
+    "generators cover 4": dict(encoders=NARROW, targets=TARGETS[:, :, :3]),
+    "params must have shape": dict(params=np.zeros(3)),
+    "generators must have shape": dict(generators=ANSATZ.generators[0]),
+    "target width": dict(
+        params=np.zeros(ciqp.Ansatz.complete(3).n_parameters),
+        generators=ciqp.Ansatz.complete(3).generators,
+        encoders=NARROW,
+        targets=np.zeros((2, 16, 5)),
+    ),
+    "targets must have shape": dict(targets=TARGETS.reshape(-1, 4)),
+    "n_samples must be at least two": dict(n_samples=1),
+    "or a prebuilt bank": dict(sigmas=None, n_observables=None),
+    "key mask source only": dict(
+        bank=operator_bank(SIGMAS, 8, 2, 4, seed=0), sigmas=(1.0,)
+    ),
+    "n_observables must be positive": dict(n_observables=0),
+    "sample_chunk must be positive": dict(sample_chunk=0),
+}
+
+
+@pytest.mark.parametrize("match", INVALID)
+def test_mmd_rejects_invalid_inputs(match) -> None:
+    args = dict(
+        params=np.zeros(ANSATZ.n_parameters),
+        generators=ANSATZ.generators,
+        encoders=ENCODERS,
+        targets=TARGETS,
+        key=jax.random.PRNGKey(0),
+        sigmas=(1.0,),
+        n_observables=8,
+        n_samples=16,
+    )
+    overrides = INVALID[match]
+    if "bank" in overrides and "sigmas" not in overrides:
+        overrides = overrides | dict(sigmas=None, n_observables=None)
+    with pytest.raises(ValueError, match=match):
+        mmd(**(args | overrides))
+
+
+def test_traced_generators_are_validated_under_jit() -> None:
+    def loss(params, generators):
+        return mmd(
+            params,
+            generators,
+            NARROW,
+            jnp.asarray(TARGETS[:, :, :3]),
             jax.random.PRNGKey(0),
-            bank=bank,
+            sigmas=(1.0,),
+            n_observables=8,
             n_samples=16,
-        )
-    wrong_width = operator_bank(SIGMAS, 8, 2, 5, seed=0)
-    with pytest.raises(ValueError, match="built for 5 visible qubits"):
-        mmd(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(0),
-            bank=wrong_width,
-            n_samples=16,
-        )
+        ).loss
+
+    with pytest.raises(ValueError, match="generators cover 4"):
+        jax.jit(loss)(np.zeros(ANSATZ.n_parameters), ANSATZ.generators)
 
 
 def test_per_bandwidth_widths_do_not_change_the_loss() -> None:
     """Cutting a bandwidth's padding changes cost, not the estimate."""
-    rng = np.random.default_rng(3)
-    ansatz = ciqp.Ansatz.complete(5)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 5)))
-    targets = rng.integers(0, 2, size=(2, 32, 5)).astype(float)
-    params = np.zeros(ansatz.n_parameters)
-    key = jax.random.PRNGKey(4)
-
+    ansatz, encoders, targets, params = problem(3, n_qubits=5, n_targets=32)
     narrower = operator_bank(SIGMAS, 16, 2, 5, seed=3)
     bank = dataclasses.replace(narrower, widths=(narrower.n_masks,) * len(SIGMAS))
 
-    wide = float(
-        mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            key,
-            bank=bank,
-            n_samples=32,
-        ).loss,
-    )
-    narrow = float(
-        mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            key,
-            bank=narrower,
-            n_samples=32,
-        ).loss,
-    )
+    def loss(bank):
+        return float(
+            mmd(
+                params,
+                ansatz.generators,
+                encoders,
+                targets,
+                jax.random.PRNGKey(4),
+                bank=bank,
+                n_samples=32,
+            ).loss
+        )
+
+    wide, narrow = loss(bank), loss(narrower)
     assert abs(wide - narrow) <= 1e-12 * max(abs(wide), 1.0)
 
 
 def test_key_masks_are_jittable_and_key_driven() -> None:
-    """Fresh-mask training draws masks from the step key inside the jit."""
-    rng = np.random.default_rng(11)
-    ansatz = ciqp.Ansatz.complete(4)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 4)))
-    targets = rng.integers(0, 2, size=(2, 32, 4)).astype(np.float64)
-    params = np.zeros(ansatz.n_parameters)
+    """Fresh masks come from the key inside the jit, and the result is a pytree."""
+    ansatz, encoders, targets, params = problem(11, n_targets=32)
 
-    def loss(key: jax.Array) -> jax.Array:
+    @jax.jit
+    def loss(target_batch: jax.Array, key: jax.Array) -> ConditionalMMDResult:
         return mmd(
             params,
-            ansatz.generators,
-            encoders,
-            targets,
-            key,
-            sigmas=(1.0, 2.0),
-            n_observables=16,
-            n_samples=64,
-        ).loss
-
-    jitted = jax.jit(loss)
-    first = float(jitted(jax.random.PRNGKey(0)))
-    repeat = float(jitted(jax.random.PRNGKey(0)))
-    other = float(jitted(jax.random.PRNGKey(1)))
-    assert first == repeat
-    assert first != other
-    assert np.isfinite(first)
-
-
-def test_mmd_rejects_a_mismatched_encoder() -> None:
-    rng = np.random.default_rng(12)
-    ansatz = ciqp.Ansatz.complete(4)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(3, 4)))
-    targets = rng.integers(0, 2, size=(2, 16, 4)).astype(np.float64)
-    with pytest.raises(ValueError, match="covers 3 conditions"):
-        mmd(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(0),
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        )
-
-
-def test_mmd_rejects_generator_and_params_shape_mismatches() -> None:
-    """The loss reports width failures itself instead of failing in an einsum."""
-    rng = np.random.default_rng(15)
-    ansatz = ciqp.Ansatz.complete(4)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 4)))
-    targets = rng.integers(0, 2, size=(2, 16, 4)).astype(np.float64)
-    params = np.zeros(ansatz.n_parameters)
-    key = jax.random.PRNGKey(0)
-
-    narrow = y_layer(rng.uniform(0.4, 2.4, size=(2, 3)))
-    with pytest.raises(ValueError, match="generators cover 4"):
-        mmd(
-            params,
-            ansatz.generators,
-            narrow,
-            targets[:, :, :3],
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        )
-    with pytest.raises(ValueError, match="params must have shape"):
-        mmd(
-            np.zeros(3),
-            ansatz.generators,
-            encoders,
-            targets,
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        )
-    with pytest.raises(ValueError, match="generators must have shape"):
-        mmd(
-            params,
-            ansatz.generators[0],
-            encoders,
-            targets,
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        )
-
-    def loss(current_params: jax.Array, current_generators: jax.Array) -> jax.Array:
-        return mmd(
-            current_params,
-            current_generators,
-            narrow,
-            jnp.asarray(targets[:, :, :3]),
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        ).loss
-
-    small = ciqp.Ansatz.complete(3)
-    small_encoder = y_layer(rng.uniform(0.4, 2.4, size=(2, 3)))
-    wide_targets = rng.integers(0, 2, size=(2, 16, 5)).astype(np.float64)
-    with pytest.raises(ValueError, match="target width"):
-        mmd(
-            np.zeros(small.n_parameters),
-            small.generators,
-            small_encoder,
-            wide_targets,
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        )
-    with pytest.raises(ValueError, match="targets must have shape"):
-        mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets.reshape(-1, 4),
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
-        )
-    with pytest.raises(ValueError, match="n_samples must be at least two"):
-        mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=1,
-        )
-
-    with pytest.raises(ValueError, match="generators cover 4"):
-        jax.jit(loss)(params, ansatz.generators)
-
-
-def test_mmd_rejects_mixed_or_missing_mask_sources() -> None:
-    rng = np.random.default_rng(13)
-    ansatz = ciqp.Ansatz.complete(3)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 3)))
-    targets = rng.integers(0, 2, size=(2, 16, 3)).astype(np.float64)
-    params = np.zeros(ansatz.n_parameters)
-    bank = operator_bank(SIGMAS, 8, 2, 3, seed=1)
-    with pytest.raises(ValueError, match="or a prebuilt bank"):
-        mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(0),
-            n_samples=16,
-        )
-    with pytest.raises(ValueError, match="key mask source only"):
-        mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(0),
-            bank=bank,
-            sigmas=(1.0,),
-            n_samples=16,
-        )
-    with pytest.raises(ValueError, match="n_observables must be positive"):
-        mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(0),
-            sigmas=(1.0,),
-            n_observables=0,
-            n_samples=16,
-        )
-
-
-def test_mmd_result_survives_jit() -> None:
-    """The result dataclass is a pytree, so jitted calls can return it."""
-    rng = np.random.default_rng(14)
-    ansatz = ciqp.Ansatz.complete(3)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 3)))
-    targets = rng.integers(0, 2, size=(2, 16, 3)).astype(np.float64)
-    params = np.zeros(ansatz.n_parameters)
-
-    def loss(
-        current_params: jax.Array,
-        target_batch: jax.Array,
-        key: jax.Array,
-    ) -> ConditionalMMDResult:
-        return mmd(
-            current_params,
             ansatz.generators,
             encoders,
             target_batch,
             key,
-            sigmas=(1.0,),
-            n_observables=8,
-            n_samples=16,
+            sigmas=(1.0, 2.0),
+            n_observables=16,
+            n_samples=64,
         )
 
-    result = jax.jit(loss)(params, targets, jax.random.PRNGKey(0))
-    assert result.per_bandwidth_condition.shape == (1, 2)
+    result = loss(targets, jax.random.PRNGKey(0))
+    assert result.per_bandwidth_condition.shape == (2, 2)
     assert result.loss.shape == ()
+    first = float(result.loss)
+    assert np.isfinite(first)
+    assert first == float(loss(targets, jax.random.PRNGKey(0)).loss)
+    assert first != float(loss(targets, jax.random.PRNGKey(1)).loss)
 
 
 def test_target_moments_are_unbiased_for_an_exact_product_law() -> None:
@@ -424,21 +268,12 @@ def test_shared_samples_reuses_one_draw_per_condition_with_fresh_masks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The fresh-mask path honors shared_samples, one encoder draw per condition."""
-    rng = np.random.default_rng(43)
-    ansatz = ciqp.Ansatz.complete(3)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 3)))
-    targets = rng.integers(0, 2, size=(2, 16, 3)).astype(np.float64)
-    params = np.zeros(ansatz.n_parameters)
+    ansatz, encoders, targets, params = problem(43, n_qubits=3, n_targets=16)
     calls: list[int] = []
-
     encoder_class = type(encoders)
     original_sample = encoder_class.sample
 
-    def counting_sample(
-        self: object,
-        key: jax.Array,
-        n_samples: int,
-    ) -> jnp.ndarray:
+    def counting_sample(self, key, n_samples):
         calls.append(1)
         return original_sample(self, key, n_samples)
 
@@ -469,110 +304,49 @@ def test_shared_samples_reuses_one_draw_per_condition_with_fresh_masks(
     assert len(calls) == 3 * shared_calls
 
 
-def test_sample_chunk_matches_the_monolithic_objective() -> None:
-    """Streaming the sample axis changes only the summation order."""
-    rng = np.random.default_rng(61)
-    ansatz = ciqp.Ansatz.complete(4)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 4)))
-    targets = rng.integers(0, 2, size=(2, 64, 4)).astype(np.float64)
-    params = rng.normal(0.0, 0.3, size=ansatz.n_parameters)
-    bank = operator_bank(SIGMAS, 32, 2, 4, seed=12)
-    key = jax.random.PRNGKey(6)
+@pytest.mark.parametrize(
+    ("sample_chunk", "observable_chunk", "shared"),
+    [
+        (128, None, True),
+        (100, None, False),
+        (300, None, False),
+        (None, 8, False),
+        (100, 8, False),
+    ],
+)
+def test_chunks_match_the_monolithic_objective_and_gradient(
+    sample_chunk, observable_chunk, shared
+) -> None:
+    """Sample and observable blocks, with remainders, change only the summation
+    order, also when the backward pass recomputes them."""
+    ansatz, encoders, targets, params = problem(64)
 
-    monolithic = mmd(
-        params,
-        ansatz.generators,
-        encoders,
-        targets,
-        key,
-        bank=bank,
-        n_samples=512,
-        shared_samples=True,
-    )
-    chunked = mmd(
-        params,
-        ansatz.generators,
-        encoders,
-        targets,
-        key,
-        bank=bank,
-        n_samples=512,
-        shared_samples=True,
-        sample_chunk=128,
-    )
-    assert np.allclose(
-        np.asarray(chunked.per_bandwidth_condition),
-        np.asarray(monolithic.per_bandwidth_condition),
-        rtol=1e-9,
-        atol=1e-12,
-    )
-
-
-@pytest.mark.parametrize("sample_chunk", [100, 300])
-def test_sample_chunk_gradient_matches_the_monolithic_gradient(sample_chunk) -> None:
-    """Chunks recomputed in the backward pass give the same gradient."""
-    rng = np.random.default_rng(63)
-    ansatz = ciqp.Ansatz.complete(4)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 4)))
-    targets = rng.integers(0, 2, size=(2, 64, 4)).astype(np.float64)
-    params = rng.normal(0.0, 0.3, size=ansatz.n_parameters)
-    bank = operator_bank(SIGMAS, 32, 2, 4, seed=13)
-    key = jax.random.PRNGKey(7)
-
-    def gradient(chunk):
-        return jax.grad(
-            lambda current: (
-                mmd(
-                    current,
-                    ansatz.generators,
-                    encoders,
-                    targets,
-                    key,
-                    bank=bank,
-                    n_samples=512,
-                    sample_chunk=chunk,
-                ).loss
-            )
-        )(params)
-
-    assert np.allclose(gradient(sample_chunk), gradient(None), rtol=1e-9, atol=1e-12)
-
-
-@pytest.mark.parametrize("sample_chunk", [None, 100])
-def test_observable_chunk_matches_the_monolithic_objective(sample_chunk) -> None:
-    """Observable blocks, with a remainder block, change only the summation order."""
-    rng = np.random.default_rng(64)
-    ansatz = ciqp.Ansatz.complete(4)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 4)))
-    targets = rng.integers(0, 2, size=(2, 64, 4)).astype(np.float64)
-    params = rng.normal(0.0, 0.3, size=ansatz.n_parameters)
-    key = jax.random.PRNGKey(8)
-
-    def evaluate(current, observable_chunk, sample_chunk):
+    def evaluate(current, sample_chunk, observable_chunk):
         return mmd(
             current,
             ansatz.generators,
             encoders,
             targets,
-            key,
+            jax.random.PRNGKey(8),
             sigmas=SIGMAS,
             n_observables=30,
             n_samples=512,
+            shared_samples=shared,
             sample_chunk=sample_chunk,
             observable_chunk=observable_chunk,
         )
 
-    chunked = evaluate(params, 8, sample_chunk)
+    chunked = evaluate(params, sample_chunk, observable_chunk)
     monolithic = evaluate(params, None, None)
-    assert np.allclose(
-        np.asarray(chunked.per_bandwidth_condition),
-        np.asarray(monolithic.per_bandwidth_condition),
+    np.testing.assert_allclose(
+        chunked.per_bandwidth_condition,
+        monolithic.per_bandwidth_condition,
         rtol=0.0,
         atol=1e-12,
     )
     gradient = jax.grad(lambda current, *chunks: evaluate(current, *chunks).loss)
-    assert np.allclose(
-        gradient(params, 8, sample_chunk),
+    np.testing.assert_allclose(
+        gradient(params, sample_chunk, observable_chunk),
         gradient(params, None, None),
         rtol=0.0,
         atol=1e-12,
@@ -614,24 +388,6 @@ def test_chunked_gradient_memory_follows_one_block() -> None:
     padded_rows = -(-n_rows // chunk) * chunk
     phase_bytes = padded_rows**2 * 8
     assert compiled.memory_analysis().temp_size_in_bytes < 8 * block_bytes + phase_bytes
-
-
-def test_sample_chunk_must_be_positive() -> None:
-    rng = np.random.default_rng(62)
-    ansatz = ciqp.Ansatz.complete(3)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 3)))
-    targets = rng.integers(0, 2, size=(2, 16, 3)).astype(np.float64)
-    with pytest.raises(ValueError, match="sample_chunk must be positive"):
-        mmd(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(0),
-            bank=operator_bank(SIGMAS, 8, 2, 3, seed=1),
-            n_samples=16,
-            sample_chunk=0,
-        )
 
 
 def test_parameter_gradient_matches_finite_differences() -> None:

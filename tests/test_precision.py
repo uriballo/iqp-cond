@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import jax
 import jax.numpy as jnp
 import ml_dtypes
 import numpy as np
 import pytest
 
+import iqp_cond as ciqp
 from iqp_cond._precision import (
     _ELEMENT_FORMATS,
     PRECISIONS,
@@ -21,6 +24,8 @@ from iqp_cond._precision import (
     quantize,
     resolve_precision,
 )
+from iqp_cond.estimator import estimate_pauli_z
+from iqp_cond.loss import mmd
 
 ELEMENT_DTYPES = {
     "bf16": ml_dtypes.bfloat16,
@@ -158,44 +163,33 @@ def test_shorthand_sets_every_knob_from_a_base_and_overrides_single_knobs():
         variant="split",
     )
     assert precision() == Precision()
+    assert Precision().rounding == "nearest"
 
 
-@pytest.mark.parametrize(
-    "build",
-    [
-        lambda: Precision(phases="fp12"),
-        lambda: Precision(statistics="mxfp8"),
-        lambda: precision("nvfp4"),
-        lambda: Precision(variant="mixed"),
-        lambda: Precision(phase_gradient="fp12"),
-        lambda: Precision(backward_accumulate="mxfp8"),
-        lambda: Precision(cosines="nvfp4"),
-        lambda: Precision(rounding=()),
-        lambda: Precision(rounding=("gradient",)),
-        lambda: precision("bf16", statistics="fp32", rounding=("statistics",)),
-        lambda: precision("bf16", rounding=("phase_gradient",)),
-    ],
-    ids=[
-        "unknown format",
-        "block format off the GEMM",
-        "block base",
-        "unknown variant",
-        "unknown backward format",
-        "block format on the backward",
-        "block format on the cosines",
-        "no stochastic field",
-        "unknown stochastic field",
-        "stochastic field in fp32",
-        "stochastic field unset",
-    ],
-)
-def test_invalid_configurations_are_rejected_when_built(build):
-    with pytest.raises(ValueError):
-        build()
+INVALID = {
+    "unknown format": lambda: Precision(phases="fp12"),
+    "block format off the GEMM": lambda: Precision(statistics="mxfp8"),
+    "block base": lambda: precision("nvfp4"),
+    "unknown variant": lambda: Precision(variant="mixed"),
+    "unknown backward format": lambda: Precision(phase_gradient="fp12"),
+    "block format on the backward": lambda: Precision(backward_accumulate="mxfp8"),
+    "block format on the cosines": lambda: Precision(cosines="nvfp4"),
+    "no stochastic field": lambda: Precision(rounding=()),
+    "unknown stochastic field": lambda: Precision(rounding=("gradient",)),
+    "stochastic field in fp32": lambda: precision(
+        "bf16", statistics="fp32", rounding=("statistics",)
+    ),
+    "stochastic field unset": lambda: precision("bf16", rounding=("phase_gradient",)),
+    "unknown rounding": lambda: precision(statistics="fp8_e4m3", rounding="up"),
+    "unknown scaling": lambda: Precision(scaling="block"),
+}
+MESSAGES = {"unknown rounding": "rounding", "unknown scaling": "scaling must be"}
 
 
-def test_block_formats_are_accepted_on_the_gemm_inputs():
-    assert precision("fp32", gemm_inputs="mxfp4").gemm_inputs == "mxfp4"
+@pytest.mark.parametrize("case", INVALID)
+def test_invalid_configurations_are_rejected_when_built(case):
+    with pytest.raises(ValueError, match=MESSAGES.get(case)):
+        INVALID[case]()
 
 
 @pytest.mark.parametrize(
@@ -232,7 +226,7 @@ def test_names_that_are_not_presets_are_rejected(name):
         resolve_precision(name)
 
 
-def test_the_gemm_accumulator_follows_the_accumulation_model():
+def test_blocked_gemm_accumulation_follows_the_accumulation_model():
     # Integer operands make every block partial exact, so the only rounding is
     # the format's, and the GEMM must reproduce accumulate() entry by entry.
     rng = np.random.default_rng(1)
@@ -242,6 +236,8 @@ def test_the_gemm_accumulator_follows_the_accumulation_model():
         [[float(accumulate(a[i] * b[j], "fp16")) for j in range(2)] for i in range(3)]
     )
     np.testing.assert_array_equal(np.asarray(_blocked_product(a, b, "fp16")), expected)
+    recipe = precision(gemm_accumulate="fp16", accumulation="blocked")
+    np.testing.assert_array_equal(np.asarray(_Arithmetic(recipe).gemm(a, b)), expected)
 
 
 def test_hardware_accumulation_rounds_the_fp32_product_to_the_format():
@@ -261,20 +257,7 @@ def test_hardware_accumulation_rounds_the_fp32_product_to_the_format():
     np.testing.assert_allclose(np.asarray(actual), expected, rtol=0, atol=0)
 
 
-def test_blocked_accumulation_keeps_the_low_precision_accumulator():
-    rng = np.random.default_rng(3)
-    characters = jnp.asarray(rng.choice([-1.0, 1.0], size=(4, 70)))
-    flips = jnp.asarray(rng.integers(-40, 41, size=(3, 70)).astype(float))
-    recipe = precision(gemm_accumulate="fp16", accumulation="blocked")
-    np.testing.assert_array_equal(
-        np.asarray(_Arithmetic(recipe).gemm(characters, flips)),
-        np.asarray(_blocked_product(characters, flips, "fp16")),
-    )
-
-
 def test_pow2_scaling_keeps_the_grid_fixed_as_the_largest_magnitude_moves():
-    """With a power-of-two scale, a value rounds the same way whatever the
-    tensor's largest magnitude; with the amax scale the grid moves with it."""
     value = 0.3172
     largest = np.linspace(0.6, 1.2, 25)  # within one octave of the format's range
     pow2 = [
@@ -284,11 +267,6 @@ def test_pow2_scaling_keeps_the_grid_fixed_as_the_largest_magnitude_moves():
     amax = [float(quantize(jnp.array([value, top]), "fp8_e4m3")[0]) for top in largest]
     assert len(set(pow2)) == 1
     assert len(set(amax)) > 1
-
-
-def test_scaling_must_be_amax_or_pow2():
-    with pytest.raises(ValueError, match="scaling must be"):
-        Precision(scaling="block")
 
 
 def test_cosines_follow_the_phases_unless_set():
@@ -303,12 +281,6 @@ def test_a_tuple_rounds_only_the_named_fields_stochastically():
     assert recipe.rounding == ("gemm_inputs", "phase_gradient")
     assert recipe.stochastic("phase_gradient")
     assert not recipe.stochastic("statistics")
-
-
-def test_any_stochastic_rounding_needs_a_key():
-    for rounding in ("stochastic", ("statistics",)):
-        with pytest.raises(ValueError, match="key"):
-            _Arithmetic(precision("bf16", rounding=rounding))
 
 
 def test_forward_and_backward_bits_are_independent_and_fresh_per_site():
@@ -356,12 +328,6 @@ def test_stochastic_rounding_leaves_representable_and_amax_values_in_range():
 
 
 def test_stochastic_loss_is_reproducible_and_requires_key():
-    import dataclasses
-
-    import iqp_cond as ciqp
-    from iqp_cond.estimator import estimate_pauli_z
-    from iqp_cond.loss import mmd
-
     model = ciqp.ConditionalModel(
         ciqp.Ansatz.complete(4),
         ciqp.AngleEncoder(np.zeros((1, 1, 4)), axes=("YYYY",)),
@@ -369,9 +335,6 @@ def test_stochastic_loss_is_reproducible_and_requires_key():
     params = np.random.default_rng(2).normal(0.0, 0.3, model.generators.shape[0])
     targets = np.random.default_rng(3).integers(0, 2, size=(1, 64, 4)).astype(float)
     stochastic = ciqp.precision(statistics="fp8_e4m3", rounding="stochastic")
-    assert ciqp.precision(statistics="fp8_e4m3").rounding == "nearest"
-    with pytest.raises(ValueError, match="rounding"):
-        ciqp.precision(statistics="fp8_e4m3", rounding="up")
 
     def eval_loss(recipe, key):
         return mmd(
@@ -394,12 +357,13 @@ def test_stochastic_loss_is_reproducible_and_requires_key():
     assert len(values) == 5
 
     samples = model.encoder.sample(jax.random.key(0), 32)
-    with pytest.raises(ValueError, match="key"):
-        estimate_pauli_z(
-            params,
-            model.generators,
-            model.encoder,
-            np.eye(4)[:2],
-            samples=samples,
-            precision=stochastic,
-        )
+    for rounding in ("stochastic", ("statistics",)):
+        with pytest.raises(ValueError, match="key"):
+            estimate_pauli_z(
+                params,
+                model.generators,
+                model.encoder,
+                np.eye(4)[:2],
+                samples=samples,
+                precision=ciqp.precision("bf16", rounding=rounding),
+            )

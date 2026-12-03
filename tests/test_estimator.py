@@ -19,366 +19,110 @@ def y_layer(angles: np.ndarray) -> ciqp.AngleEncoder:
 
 
 N_VISIBLE = 3
-N_ANCILLAS = 2
-N_CONDITIONS = 2
+N_QUBITS = N_VISIBLE + 2
+ANSATZ = ciqp.Ansatz.complete(N_QUBITS)
+_rng = np.random.default_rng(31)
+ENCODERS = y_layer(_rng.uniform(0.4, 2.2, size=(2, N_QUBITS)))
+SINGLE = y_layer(_rng.uniform(0.4, 2.2, size=(1, N_QUBITS)))
+KEY = jax.random.PRNGKey(0)
 
 
-@pytest.fixture
-def setup() -> tuple[ciqp.Ansatz, ciqp.Encoder, np.ndarray]:
-    ansatz = ciqp.Ansatz.complete(N_VISIBLE + N_ANCILLAS)
-    rng = np.random.default_rng(31)
-    angles = rng.uniform(0.4, 2.2, size=(N_CONDITIONS, N_VISIBLE + N_ANCILLAS))
-    encoders = y_layer(angles)
-    return (
-        ansatz,
-        encoders,
-        rng.integers(0, 2, size=(N_CONDITIONS, 4, N_VISIBLE)).astype(float),
+def estimate(**overrides):
+    """The estimator on the shared setup, with visible masks and, unless
+    samples are given, a fresh draw."""
+    args = dict(
+        params=np.zeros(ANSATZ.n_parameters),
+        generators=ANSATZ.generators,
+        encoders=ENCODERS,
+        masks=np.ones((1, N_VISIBLE)),
     )
+    if "samples" not in overrides:
+        args |= dict(key=KEY, n_samples=16)
+    return estimate_pauli_z(**(args | overrides))
 
 
-def test_visible_masks_are_padded_with_identity_on_ancillas(
-    setup: tuple[ciqp.Ansatz, ciqp.Encoder, np.ndarray],
-) -> None:
-    ansatz, encoders, _targets = setup
-    visible_masks = np.array([[1.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
-    params = np.zeros(ansatz.n_parameters)
-    key = jax.random.PRNGKey(0)
+def bits(*shape: int) -> np.ndarray:
+    return np.random.default_rng(32).integers(0, 2, size=shape).astype(float)
 
-    padded = estimate_pauli_z(
-        params,
-        ansatz.generators,
-        encoders,
-        visible_masks,
-        key=key,
-        n_samples=64,
+
+def test_visible_masks_and_drawn_samples_match_padded_masks_and_the_key() -> None:
+    visible = np.array([[1.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
+    padded = np.asarray(pad_visible_masks(visible, N_QUBITS - N_VISIBLE))
+    from_key = estimate(masks=visible, n_samples=64).values
+    assert from_key.shape == (2, 2)
+    np.testing.assert_array_equal(estimate(masks=padded, n_samples=64).values, from_key)
+    drawn = estimate(masks=visible, samples=ENCODERS.sample(KEY, 64))
+    np.testing.assert_array_equal(drawn.values, from_key)
+
+
+def test_flat_masks_and_rank_two_samples_for_one_condition_are_accepted() -> None:
+    np.testing.assert_array_equal(
+        estimate(masks=np.ones(N_VISIBLE)).values, estimate().values
     )
-    model_masks = np.asarray(pad_visible_masks(visible_masks, N_ANCILLAS))
-    direct = estimate_pauli_z(
-        params,
-        ansatz.generators,
-        encoders,
-        model_masks,
-        key=key,
-        n_samples=64,
-    )
-    assert padded.values.shape == (N_CONDITIONS, 2)
-    assert np.array_equal(np.asarray(padded.values), np.asarray(direct.values))
+    single = estimate(encoders=SINGLE, samples=bits(16, N_QUBITS))
+    assert single.values.shape == (1, 1)
+    assert single.n_samples == 16
 
 
-def test_pre_drawn_samples_match_the_key_source(setup) -> None:
-    """Passing samples evaluates exactly those bitstrings."""
-    ansatz, encoders, _targets = setup
-    masks = np.ones((1, N_VISIBLE))
-    params = np.zeros(ansatz.n_parameters)
-    key = jax.random.PRNGKey(7)
-
-    drawn = encoders.sample(key, 32)
-    from_samples = estimate_pauli_z(
-        params,
-        ansatz.generators,
-        encoders,
-        masks,
-        samples=drawn,
-    )
-    from_key = estimate_pauli_z(
-        params,
-        ansatz.generators,
-        encoders,
-        pad_visible_masks(masks, N_ANCILLAS),
-        key=key,
-        n_samples=32,
-    )
-    assert np.array_equal(
-        np.asarray(from_samples.values),
-        np.asarray(from_key.values),
-    )
-
-
-def test_rank_two_samples_require_a_single_condition() -> None:
-    """One shared draw across different reference states would be biased."""
-    ansatz = ciqp.Ansatz.complete(N_VISIBLE)
-    generators = ansatz.generators
-    masks = np.ones((1, N_VISIBLE))
-    params = np.zeros(ansatz.n_parameters)
-    rng = np.random.default_rng(32)
-    draw = rng.integers(0, 2, size=(16, N_VISIBLE)).astype(np.float64)
-
-    single = y_layer(rng.uniform(0.4, 2.4, size=(1, N_VISIBLE)))
-    estimate = estimate_pauli_z(
-        params,
-        generators,
-        single,
-        masks,
-        samples=draw,
-        n_samples=16,
-    )
-    assert estimate.values.shape == (1, 1)
-    assert estimate.n_samples == 16
-
-    paired = y_layer(rng.uniform(0.4, 2.4, size=(2, N_VISIBLE)))
-    with pytest.raises(ValueError, match="single condition"):
-        estimate_pauli_z(params, generators, paired, masks, samples=draw)
-    with pytest.raises(ValueError, match="shape \\(conditions, samples, qubits\\)"):
-        estimate_pauli_z(
-            params,
-            generators,
-            single,
-            masks,
-            samples=draw.ravel(),
-        )
+INVALID = {
+    "exactly one of key or samples": [
+        dict(key=None),
+        dict(key=KEY, samples=lambda: ENCODERS.sample(KEY, 16), n_samples=16),
+    ],
+    "n_samples is required": [dict(n_samples=None)],
+    "n_samples must match the drawn samples": [
+        dict(samples=lambda: ENCODERS.sample(KEY, 8), n_samples=7)
+    ],
+    # One shared draw across different reference states would be biased.
+    "single condition": [dict(samples=lambda: bits(16, N_QUBITS))],
+    "shape \\(conditions, samples, qubits\\)": [
+        dict(encoders=SINGLE, samples=lambda: bits(16 * N_QUBITS))
+    ],
+    # A size-1 axis would broadcast instead of failing.
+    "condition axis has 5 entries": [
+        dict(encoders=encoders, samples=lambda: bits(5, 8, N_QUBITS))
+        for encoders in (SINGLE, ENCODERS)
+    ],
+    "qubit axis has 1 entries": [dict(encoders=SINGLE, samples=lambda: bits(1, 8, 1))],
+    # The kernel would read a fractional sample mod two.
+    "samples must contain only zeros and ones": [
+        dict(samples=lambda: np.full((2, 4, N_QUBITS), 0.5))
+    ],
+    "generators must have shape": [dict(generators=ANSATZ.generators[0])],
+    "params must have shape": [dict(params=np.zeros(3))],
+    "masks must have shape": [dict(masks=np.ones((1, 2, 2)))],
+    "more qubits than the generators": [dict(masks=np.ones((1, N_QUBITS + 1)))],
+    "only zeros and ones": [dict(masks=np.full((1, N_QUBITS), 0.5))],
+    "at least two": [dict(n_samples=1)],
+    "encoder acts on": [
+        dict(encoders=y_layer(np.zeros((2, N_VISIBLE))), masks=np.ones((1, N_QUBITS)))
+    ],
+}
 
 
-def test_sample_condition_axis_must_match_the_encoder() -> None:
-    """A mismatched condition axis must fail instead of broadcasting."""
-    ansatz = ciqp.Ansatz.complete(N_VISIBLE)
-    params = np.zeros(ansatz.n_parameters)
-    masks = np.ones((1, N_VISIBLE))
-    rng = np.random.default_rng(34)
-    five_conditions = rng.integers(0, 2, size=(5, 8, N_VISIBLE)).astype(np.float64)
-
-    single = y_layer(rng.uniform(0.4, 2.4, size=(1, N_VISIBLE)))
-    with pytest.raises(ValueError, match="condition axis has 5 entries"):
-        estimate_pauli_z(
-            params,
-            ansatz.generators,
-            single,
-            masks,
-            samples=five_conditions,
-        )
-    paired = y_layer(rng.uniform(0.4, 2.4, size=(2, N_VISIBLE)))
-    with pytest.raises(ValueError, match="condition axis has 5 entries"):
-        estimate_pauli_z(
-            params,
-            ansatz.generators,
-            paired,
-            masks,
-            samples=five_conditions,
-        )
+@pytest.mark.parametrize(
+    ("match", "overrides"),
+    [(match, case) for match, cases in INVALID.items() for case in cases],
+)
+def test_invalid_inputs_are_rejected(match, overrides) -> None:
+    overrides = {k: v() if callable(v) else v for k, v in overrides.items()}
+    with pytest.raises(ValueError, match=match):
+        estimate(**overrides)
 
 
-def test_sample_qubit_axis_must_match_the_encoder() -> None:
-    """A size-1 qubit axis broadcasts in einsum, so it must be rejected."""
-    ansatz = ciqp.Ansatz.complete(N_VISIBLE)
-    params = np.zeros(ansatz.n_parameters)
-    masks = np.ones((1, N_VISIBLE))
-    rng = np.random.default_rng(35)
-    narrow = rng.integers(0, 2, size=(1, 8, 1)).astype(np.float64)
-    encoders = y_layer(rng.uniform(0.4, 2.4, size=(1, N_VISIBLE)))
-    with pytest.raises(ValueError, match="qubit axis has 1 entries"):
-        estimate_pauli_z(
-            params,
-            ansatz.generators,
-            encoders,
-            masks,
-            samples=narrow,
-        )
-
-
-def test_exactly_one_sample_source_is_required(setup) -> None:
-    ansatz, encoders, _targets = setup
-    params = np.zeros(ansatz.n_parameters)
-    masks = np.ones((1, N_VISIBLE))
-    with pytest.raises(ValueError, match="exactly one of key or samples"):
-        estimate_pauli_z(params, ansatz.generators, encoders, masks)
-    with pytest.raises(ValueError, match="exactly one of key or samples"):
-        estimate_pauli_z(
-            params,
-            ansatz.generators,
-            encoders,
-            masks,
-            key=jax.random.PRNGKey(0),
-            samples=encoders.sample(jax.random.PRNGKey(0), 8),
-            n_samples=8,
-        )
-
-
-def test_n_samples_is_required_with_a_key(setup) -> None:
-    ansatz, encoders, _targets = setup
-    with pytest.raises(ValueError, match="n_samples is required"):
-        estimate_pauli_z(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            np.ones((1, N_VISIBLE)),
-            key=jax.random.PRNGKey(0),
-        )
-
-
-def test_standard_errors_need_per_sample_values(setup) -> None:
-    ansatz, encoders, _targets = setup
-    estimate = estimate_pauli_z(
-        np.zeros(ansatz.n_parameters),
-        ansatz.generators,
-        encoders,
-        np.ones((1, N_VISIBLE)),
-        key=jax.random.PRNGKey(0),
-        n_samples=16,
-    )
-    assert estimate.sample_values is None
+def test_standard_errors_need_per_sample_values() -> None:
+    plain = estimate()
+    assert plain.sample_values is None
     with pytest.raises(ValueError, match="return_samples=True"):
-        _ = estimate.standard_errors
-    with_samples = estimate_pauli_z(
-        np.zeros(ansatz.n_parameters),
-        ansatz.generators,
-        encoders,
-        np.ones((1, N_VISIBLE)),
-        key=jax.random.PRNGKey(0),
-        n_samples=16,
-        return_samples=True,
+        _ = plain.standard_errors
+    assert estimate(return_samples=True).standard_errors.shape == (2, 1)
+
+
+def test_estimator_is_jittable() -> None:
+    values = jax.jit(lambda p: estimate(params=p, n_samples=64).values)(
+        np.zeros(ANSATZ.n_parameters)
     )
-    assert with_samples.standard_errors.shape == (N_CONDITIONS, 1)
-
-
-def test_estimator_validates_shapes_and_supplied_sample_counts(setup) -> None:
-    ansatz, encoders, _targets = setup
-    params = np.zeros(ansatz.n_parameters)
-    masks = np.ones((1, N_VISIBLE))
-    key = jax.random.PRNGKey(0)
-
-    with pytest.raises(ValueError, match="generators must have shape"):
-        estimate_pauli_z(
-            params,
-            ansatz.generators[0],
-            encoders,
-            masks,
-            key=key,
-            n_samples=8,
-        )
-    with pytest.raises(ValueError, match="params must have shape"):
-        estimate_pauli_z(
-            np.zeros(3),
-            ansatz.generators,
-            encoders,
-            masks,
-            key=key,
-            n_samples=8,
-        )
-    with pytest.raises(ValueError, match="masks must have shape"):
-        estimate_pauli_z(
-            params,
-            ansatz.generators,
-            encoders,
-            np.ones((1, 2, 2)),
-            key=key,
-            n_samples=8,
-        )
-
-    flat = estimate_pauli_z(
-        params,
-        ansatz.generators,
-        encoders,
-        np.ones(N_VISIBLE),
-        key=key,
-        n_samples=16,
-    )
-    matrix = estimate_pauli_z(
-        params,
-        ansatz.generators,
-        encoders,
-        np.ones((1, N_VISIBLE)),
-        key=key,
-        n_samples=16,
-    )
-    assert np.array_equal(np.asarray(flat.values), np.asarray(matrix.values))
-
-    drawn = encoders.sample(key, 8)
-    with pytest.raises(ValueError, match="n_samples must match the drawn samples"):
-        estimate_pauli_z(
-            params,
-            ansatz.generators,
-            encoders,
-            masks,
-            samples=drawn,
-            n_samples=7,
-        )
-
-
-def test_masks_wider_than_the_register_are_rejected(setup) -> None:
-    ansatz, encoders, _targets = setup
-    with pytest.raises(ValueError, match="more qubits than the generators"):
-        estimate_pauli_z(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            np.ones((1, N_VISIBLE + N_ANCILLAS + 1)),
-            key=jax.random.PRNGKey(0),
-            n_samples=64,
-        )
-
-
-def test_non_binary_masks_are_rejected(setup) -> None:
-    ansatz, encoders, _targets = setup
-    with pytest.raises(ValueError, match="only zeros and ones"):
-        estimate_pauli_z(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            np.full((1, N_VISIBLE + N_ANCILLAS), 0.5),
-            key=jax.random.PRNGKey(0),
-            n_samples=64,
-        )
-
-
-def test_too_few_samples_are_rejected(setup) -> None:
-    ansatz, encoders, _targets = setup
-    with pytest.raises(ValueError, match="at least two"):
-        estimate_pauli_z(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            np.ones((1, N_VISIBLE)),
-            key=jax.random.PRNGKey(0),
-            n_samples=1,
-        )
-
-
-def test_encoder_width_mismatch_is_rejected(setup) -> None:
-    ansatz, _encoders, _targets = setup
-    smaller = y_layer(np.zeros((N_CONDITIONS, N_VISIBLE)))
-    with pytest.raises(ValueError, match="encoder acts on"):
-        estimate_pauli_z(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            smaller,
-            np.ones((1, N_VISIBLE + N_ANCILLAS)),
-            key=jax.random.PRNGKey(0),
-            n_samples=64,
-        )
-
-
-def test_estimator_is_jittable(setup) -> None:
-    ansatz, encoders, _targets = setup
-    masks = np.ones((1, N_VISIBLE))
-    params = np.zeros(ansatz.n_parameters)
-
-    def estimate(current_params: jax.Array) -> jax.Array:
-        return estimate_pauli_z(
-            current_params,
-            ansatz.generators,
-            encoders,
-            masks,
-            key=jax.random.PRNGKey(0),
-            n_samples=64,
-        ).values
-
-    assert jax.jit(estimate)(params).shape == (N_CONDITIONS, 1)
-
-
-def test_checked_estimator_rejects_non_binary_samples(setup) -> None:
-    """A fractional sample matrix would be read mod two by the kernel."""
-    ansatz, encoders, _targets = setup
-    fractional = np.full(
-        (N_CONDITIONS, 4, N_VISIBLE + N_ANCILLAS),
-        0.5,
-    )
-    with pytest.raises(ValueError, match="samples must contain only zeros and ones"):
-        estimate_pauli_z(
-            np.zeros(ansatz.n_parameters),
-            ansatz.generators,
-            encoders,
-            np.ones((1, N_VISIBLE)),
-            samples=fractional,
-        )
+    assert values.shape == (2, 1)
 
 
 @pytest.mark.parametrize(
@@ -397,7 +141,6 @@ def test_checked_estimator_rejects_non_binary_samples(setup) -> None:
     ids=["angle-real", "angle-complex", "parity", "twisted", "collective"],
 )
 def test_fp32_queries_every_built_in_encoder_in_single_precision(encoder) -> None:
-    """The fp32 policy reaches the encoder's ratio query and stays close."""
     ansatz = ciqp.Ansatz.complete(4)
     params = jnp.linspace(-0.3, 0.3, ansatz.n_parameters)
     masks = np.random.default_rng(44).integers(0, 2, size=(6, 4)).astype(float)
