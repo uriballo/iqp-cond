@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.ad_checkpoint import checkpoint_name
+from jax.experimental.layout import Layout, with_layout_constraint
 
 from ._layout import pad_visible_masks
 from ._precision import Precision, _Arithmetic, resolve_precision
@@ -118,6 +119,15 @@ def _generator_supports(generators: jnp.ndarray) -> jnp.ndarray | None:
     return jnp.asarray(supports)
 
 
+def _row_major(x: jnp.ndarray) -> jnp.ndarray:
+    """``x`` pinned row-major, as the gathers that build it write it.
+
+    Otherwise XLA's layout assignment may pass a product's preferred operand
+    layout back into the gather, whose writes then become strided.
+    """
+    return with_layout_constraint(x, Layout((0, 1)))
+
+
 def _sample_characters(
     samples: jnp.ndarray,
     generators: jnp.ndarray,
@@ -141,7 +151,7 @@ def _sample_characters(
     spins = jnp.pad(
         1.0 - 2.0 * samples.astype(dtype), ((0, 0), (0, 1)), constant_values=1
     )
-    return jnp.prod(spins[:, supports], axis=-1)
+    return _row_major(jnp.prod(spins[:, supports], axis=-1))
 
 
 def _flip_parities(
@@ -164,7 +174,7 @@ def _flip_parities(
         dtype = arithmetic.dtype("gemm_accumulate")
         return jnp.mod(generators.astype(dtype) @ masks.astype(dtype).T, 2.0)
     padded = jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1))).T
-    return jnp.sum(padded[supports], axis=1, dtype=jnp.uint8) & 1
+    return _row_major(jnp.sum(padded[supports], axis=1, dtype=jnp.uint8) & 1)
 
 
 def _phase_differences(
@@ -189,7 +199,9 @@ def _phase_differences(
     sample_characters = _sample_characters(
         samples.reshape(-1, samples.shape[-1]), generators, supports, arithmetic
     )
-    weighted_flips = -2.0 * flip_parities.astype(dtype) * params.astype(dtype)[:, None]
+    weighted_flips = _row_major(
+        -2.0 * flip_parities.astype(dtype) * params.astype(dtype)[:, None]
+    )
     phases = arithmetic.gemm(sample_characters, weighted_flips.T)
     phases = checkpoint_name(arithmetic.round(phases, "phases"), "phases")
     return phases.reshape(*leading, flip_parities.shape[1])
