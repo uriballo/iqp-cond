@@ -141,8 +141,8 @@ def _law_p_values(
     return p_values
 
 
-def _condition_state(encoder: Encoder, condition: int, n_qubits: int) -> np.ndarray:
-    """Return one condition's post-Hadamard state in little-endian order."""
+def _reference_states(encoder: Encoder, n_qubits: int, n_conditions: int) -> np.ndarray:
+    """Every condition's post-Hadamard state, little-endian, from PennyLane."""
     import pennylane as qml
 
     from .simulation import _prepare, _reverse_bits
@@ -150,27 +150,14 @@ def _condition_state(encoder: Encoder, condition: int, n_qubits: int) -> np.ndar
     device = qml.device("default.qubit", wires=n_qubits)
 
     @qml.qnode(device)
-    def circuit() -> np.ndarray:
+    def circuit(condition: int) -> np.ndarray:
         _prepare(encoder, condition)
         for wire in range(n_qubits):
             qml.Hadamard(wire)
         return qml.state()
 
-    state = np.asarray(circuit())
-    return state[_reverse_bits(np.arange(1 << n_qubits), n_qubits)]
-
-
-def _reference_states(
-    encoder: Encoder,
-    n_qubits: int,
-    n_conditions: int,
-) -> np.ndarray:
-    return np.stack(
-        [
-            _condition_state(encoder, condition, n_qubits)
-            for condition in range(n_conditions)
-        ],
-    )
+    order = _reverse_bits(np.arange(1 << n_qubits), n_qubits)
+    return np.stack([np.asarray(circuit(c))[order] for c in range(n_conditions)])
 
 
 def _tape_signature(encoder: Encoder, condition: int) -> tuple:
@@ -612,13 +599,7 @@ def _restriction_report(
         )
         return failures
 
-    law = np.abs(states[0]) ** 2
-    law = law / law.sum()
-    counts = np.bincount(
-        ((selected_samples[0] * 2 ** np.arange(n_qubits)).sum(-1)).astype(int),
-        minlength=law.size,
-    )
-    p_value = min(_law_p_values(counts, law, n_samples, n_qubits))
+    p_value, _ = _sampling_report(selected_samples, states[:1], n_samples, n_qubits, [])
     if p_value < 1e-6:
         failures.append(
             "condition 0 restriction sample does not follow the preparation's "
