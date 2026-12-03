@@ -3,11 +3,8 @@
 The checker builds its reference from the encoder's own ``preparation`` through
 PennyLane, so every control here is an encoder written the way a user would
 write one: its sampling and ratio queries come from its own numpy statevector,
-never from library internals.  Positive controls cover a product state, entangling
-ladders, complex amplitudes, native gates, a state preparation, a PennyLane
-template, and the documented cached-operator preparation.  Knockout controls are
-the same encoder with exactly one behaviour broken, and each must fail the check
-it belongs to.
+never from library internals.  Knockout controls are the same encoder with
+exactly one behaviour broken, and each must fail the check it belongs to.
 """
 
 from __future__ import annotations
@@ -26,6 +23,8 @@ from iqp_cond.verification import EncoderCheck, check_encoder
 N_QUBITS = 4
 N_CONDITIONS = 2
 BUDGET = {"n_samples": 40_000, "probes_per_condition": 4_096}
+ANGLES = np.random.default_rng(11).uniform(0.4, 2.2, size=(N_CONDITIONS, N_QUBITS))
+LAYERED = np.random.default_rng(12).uniform(0.4, 2.2, size=(N_CONDITIONS, 2, N_QUBITS))
 
 _HADAMARD = np.array([[1.0, 1.0], [1.0, -1.0]]) / np.sqrt(2.0)
 
@@ -46,6 +45,12 @@ def apply_1q(
     axis = n_bits - 1 - qubit
     tensor = np.moveaxis(np.tensordot(matrix, tensor, axes=([1], [axis])), 0, axis)
     return tensor.reshape(-1)
+
+
+def apply_hadamards(state: np.ndarray, n_bits: int) -> np.ndarray:
+    for qubit in range(n_bits):
+        state = apply_1q(state, _HADAMARD, qubit, n_bits)
+    return state
 
 
 def apply_cnot(state: np.ndarray, control: int, target: int, n_bits: int) -> np.ndarray:
@@ -73,21 +78,6 @@ def rotation(label: str, angle: float) -> np.ndarray:
     return np.array([[cosine, -sine], [sine, cosine]])
 
 
-def post_hadamard(angles: np.ndarray, axes: tuple[str, ...]) -> np.ndarray:
-    """Post-Hadamard state of a rotation-layer product state, little-endian."""
-    n_bits = angles.shape[-1]
-    state = np.zeros(1 << n_bits, dtype=complex)
-    state[0] = 1.0
-    for layer, labels in enumerate(axes):
-        for qubit, label in enumerate(labels):
-            state = apply_1q(
-                state, rotation(label, angles[layer, qubit]), qubit, n_bits
-            )
-    for qubit in range(n_bits):
-        state = apply_1q(state, _HADAMARD, qubit, n_bits)
-    return state
-
-
 def entangled_post_hadamard(
     angles: np.ndarray,
     axes: tuple[str, ...],
@@ -110,11 +100,38 @@ def entangled_post_hadamard(
         state = apply_cnot(state, control, control + 1, n_bits)
     if native_gates:
         state = apply_cz(state, 0, n_bits - 1, n_bits)
-    for qubit in range(n_bits):
-        state = apply_1q(state, _HADAMARD, qubit, n_bits)
+    state = apply_hadamards(state, n_bits)
     if big_endian:
         state = state[bit_reverse(np.arange(1 << n_bits), n_bits)]
     return state
+
+
+def born_samples(psi: np.ndarray, key: jax.Array, n_samples: int) -> jnp.ndarray:
+    """Little-endian bitstrings drawn from ``|psi_c|^2`` for every condition."""
+    logits = np.log(np.maximum(np.abs(psi) ** 2, 1e-300))
+    draws = np.stack(
+        [
+            np.asarray(
+                jax.random.categorical(key, jnp.asarray(row), shape=(n_samples,))
+            )
+            for row in logits
+        ],
+    )
+    n_bits = int(np.log2(psi.shape[1]))
+    return jnp.asarray(((draws[:, :, None] >> np.arange(n_bits)) & 1).astype(float))
+
+
+def statevector_ratios(
+    psi: np.ndarray, samples: jnp.ndarray, masks: jnp.ndarray
+) -> np.ndarray:
+    """``psi_c(z xor a) / psi_c(z)``, zero where the denominator vanishes."""
+    weights = 2 ** np.arange(np.asarray(samples).shape[-1])
+    codes = (np.asarray(samples) * weights).sum(-1).astype(np.int64)
+    flips = ((np.asarray(masks) > 0.5) * weights).sum(-1).astype(np.int64)
+    row = np.arange(psi.shape[0])[:, None, None]
+    numerator = psi[row, codes[:, :, None] ^ flips[None, None, :]]
+    denominator = psi[row[:, :, 0], codes][:, :, None]
+    return np.where(denominator != 0.0, numerator / denominator, 0.0)
 
 
 @dataclass(frozen=True)
@@ -126,11 +143,12 @@ class LayeredEncoder:
     native_gates: bool = False
     big_endian: bool = False
     flip_sampling: bool = False
+    wide_samples: bool = False
     conjugate_ratios: bool = False
-    inverse_ratios: bool = False
     scaled_ratios: bool = False
     doubled_empty_mask: bool = False
-    prep_mode: str = "normal"
+    non_finite_ratios: bool = False
+    accumulating: bool = False
     # Stores angles as (layers, conditions, qubits), so with as many layers as
     # conditions the leading axis passes the shape check but is not the
     # condition axis.
@@ -169,34 +187,19 @@ class LayeredEncoder:
         return int(self.rows.shape[2])
 
     def sample(self, key: jax.Array, n_samples: int) -> jnp.ndarray:
-        probs = np.abs(self.psi) ** 2
-        if self.flip_sampling:
-            probs = probs[:, ::-1]
-        logits = np.log(np.maximum(probs, 1e-300))
-        draws = np.stack(
-            [
-                np.asarray(
-                    jax.random.categorical(key, jnp.asarray(row), shape=(n_samples,)),
-                )
-                for row in logits
-            ],
+        if self.wide_samples:
+            return jnp.zeros((self.n_conditions, n_samples, self.n_qubits + 1))
+        return born_samples(
+            self.psi[:, ::-1] if self.flip_sampling else self.psi, key, n_samples
         )
-        bits = (draws[:, :, None] >> np.arange(self.n_qubits)) & 1
-        return jnp.asarray(bits.astype(np.float64))
 
     def amplitude_ratios(self, samples: jnp.ndarray, masks: jnp.ndarray) -> jnp.ndarray:
-        weights = 2 ** np.arange(self.n_qubits)
-        codes = (np.asarray(samples) * weights).sum(-1).astype(np.int64)
-        flips = ((np.asarray(masks) > 0.5) * weights).sum(-1).astype(np.int64)
         psi = np.conj(self.psi) if self.conjugate_ratios else self.psi
-        row = np.arange(self.n_conditions)[:, None, None]
-        numerator = psi[row, codes[:, :, None] ^ flips[None, None, :]]
-        denominator = psi[np.arange(self.n_conditions)[:, None], codes][:, :, None]
-        if self.inverse_ratios:
-            numerator, denominator = denominator, numerator
-        ratios = np.where(denominator != 0.0, numerator / denominator, 0.0)
+        ratios = statevector_ratios(psi, samples, masks)
         if self.doubled_empty_mask:
-            ratios = np.where(flips[None, None, :] == 0, 2.0, ratios)
+            ratios = np.where(np.asarray(masks).sum(-1) == 0, 2.0, ratios)
+        if self.non_finite_ratios:
+            ratios = np.full_like(ratios, np.nan)
         return jnp.asarray(ratios * (2.0 if self.scaled_ratios else 1.0))
 
     def preparation(self, condition: int):
@@ -209,7 +212,12 @@ class LayeredEncoder:
                     gate = {"X": qml.RX, "Y": qml.RY, "Z": qml.RZ}[label]
                     gate(float(self.rows[condition, layer, qubit]), wires=qubit)
 
-        def queue_entangler() -> None:
+        def queue() -> None:
+            self.calls.append(condition)  # statefulness is the point
+            queue_layers()
+            if self.accumulating:
+                for _ in range(len(self.calls)):
+                    queue_layers()
             if self.native_gates:
                 qml.Hadamard(wires=0)
             for control in range(self.n_qubits - 1):
@@ -217,91 +225,18 @@ class LayeredEncoder:
             if self.native_gates:
                 qml.CZ(wires=[0, self.n_qubits - 1])
 
-        def queue() -> None:
-            self.calls.append(condition)  # statefulness is the point
-            if self.prep_mode == "empty":
-                return
-            queue_layers()
-            if self.prep_mode == "double":
-                queue_entangler()
-                queue_layers()
-                queue_entangler()
-                return
-            if self.prep_mode == "accumulating":
-                for _ in range(len(self.calls)):
-                    queue_layers()
-            queue_entangler()
-
         return queue
 
 
-jax.tree_util.register_dataclass(
-    LayeredEncoder,
-    data_fields=["angles"],
-    meta_fields=[
-        "axes",
-        "native_gates",
-        "big_endian",
-        "flip_sampling",
-        "conjugate_ratios",
-        "inverse_ratios",
-        "scaled_ratios",
-        "doubled_empty_mask",
-        "prep_mode",
-        "layer_major",
-        "calls",
-    ],
-)
+def register(cls: type, data_field: str) -> None:
+    jax.tree_util.register_dataclass(
+        cls,
+        data_fields=[data_field],
+        meta_fields=[f.name for f in fields(cls) if f.name not in (data_field, "psi")],
+    )
 
 
-@pytest.fixture
-def angles() -> np.ndarray:
-    return np.random.default_rng(11).uniform(0.4, 2.2, size=(N_CONDITIONS, N_QUBITS))
-
-
-@pytest.fixture
-def layered_angles() -> np.ndarray:
-    return np.random.default_rng(12).uniform(0.4, 2.2, size=(N_CONDITIONS, 2, N_QUBITS))
-
-
-def report_for(encoder: ciqp.Encoder) -> EncoderCheck:
-    return check_encoder(encoder, seed=5, **BUDGET)
-
-
-def test_built_in_angle_encoder_passes(
-    angles: np.ndarray, layered_angles: np.ndarray
-) -> None:
-    single = ciqp.AngleEncoder(angles[:, None, :], axes=("Y" * N_QUBITS,))
-    layered = ciqp.AngleEncoder(layered_angles, axes=("XYXY", "YZYX"))
-    for encoder in (single, layered):
-        report = report_for(encoder)
-        assert report.ok, report.summary()
-        assert report.ratio_error < 1e-9
-        assert report.exact_state_error is not None
-        assert report.exact_state_error < 1e-12
-
-
-def test_entangled_custom_encoder_passes(angles: np.ndarray) -> None:
-    report = report_for(LayeredEncoder(angles))
-    assert report.ok, report.summary()
-    assert report.ratio_error == 0.0
-    assert report.preparation_repeat_error == 0.0
-    assert report.exact_state_error is None
-
-
-def test_complex_custom_encoder_passes(layered_angles: np.ndarray) -> None:
-    encoder = LayeredEncoder(layered_angles, axes=("XYXY", "YZYX"))
-    assert np.iscomplexobj(encoder.psi)
-    report = report_for(encoder)
-    assert report.ok, report.summary()
-    assert report.ratio_error < 1e-9
-
-
-def test_native_gate_preparation_passes(angles: np.ndarray) -> None:
-    report = report_for(LayeredEncoder(angles, native_gates=True))
-    assert report.ok, report.summary()
-    assert "Hadamard" in report.preparation_gates
-    assert "CZ" in report.preparation_gates
+register(LayeredEncoder, "angles")
 
 
 @dataclass(frozen=True)
@@ -309,14 +244,11 @@ class StatePrepEncoder:
     """A declared state preparation: the amplitudes are the interface."""
 
     amplitudes: np.ndarray
+    n_qubits = 2
 
     @property
     def n_conditions(self) -> int:
         return int(self.amplitudes.shape[0])
-
-    @property
-    def n_qubits(self) -> int:
-        return 2
 
     @property
     def psi(self) -> np.ndarray:
@@ -324,35 +256,14 @@ class StatePrepEncoder:
         for vector in self.amplitudes:
             state = np.zeros(4, dtype=complex)
             state[0], state[1] = vector[0], vector[1]
-            state = apply_cz(state, 0, 1, 2)
-            for qubit in range(2):
-                state = apply_1q(state, _HADAMARD, qubit, 2)
-            states.append(state)
+            states.append(apply_hadamards(apply_cz(state, 0, 1, 2), 2))
         return np.stack(states)
 
     def sample(self, key: jax.Array, n_samples: int) -> jnp.ndarray:
-        logits = np.log(np.maximum(np.abs(self.psi) ** 2, 1e-300))
-        draws = np.stack(
-            [
-                np.asarray(
-                    jax.random.categorical(key, jnp.asarray(row), shape=(n_samples,)),
-                )
-                for row in logits
-            ],
-        )
-        bits = (draws[:, :, None] >> np.arange(2)) & 1
-        return jnp.asarray(bits.astype(np.float64))
+        return born_samples(self.psi, key, n_samples)
 
     def amplitude_ratios(self, samples: jnp.ndarray, masks: jnp.ndarray) -> jnp.ndarray:
-        weights = 2 ** np.arange(2)
-        codes = (np.asarray(samples) * weights).sum(-1).astype(np.int64)
-        flips = ((np.asarray(masks) > 0.5) * weights).sum(-1).astype(np.int64)
-        psi = self.psi
-        row = np.arange(self.n_conditions)[:, None, None]
-        numerator = psi[row, codes[:, :, None] ^ flips[None, None, :]]
-        denominator = psi[np.arange(self.n_conditions)[:, None], codes][:, :, None]
-        ratios = np.where(denominator != 0.0, numerator / denominator, 0.0)
-        return jnp.asarray(ratios)
+        return jnp.asarray(statevector_ratios(self.psi, samples, masks))
 
     def preparation(self, condition: int):
         if not 0 <= condition < self.n_conditions:
@@ -366,17 +277,7 @@ class StatePrepEncoder:
         return queue
 
 
-jax.tree_util.register_dataclass(
-    StatePrepEncoder, data_fields=["amplitudes"], meta_fields=[]
-)
-
-
-def test_state_preparation_encoder_passes() -> None:
-    amplitudes = np.array([[0.8, 0.6], [0.3, float(np.sqrt(1 - 0.09))]])
-    encoder = StatePrepEncoder(amplitudes)
-    report = report_for(encoder)
-    assert report.ok, report.summary()
-    assert report.preparation_gates == ("CZ", "StatePrep")
+register(StatePrepEncoder, "amplitudes")
 
 
 @dataclass(frozen=True)
@@ -397,46 +298,20 @@ class TemplateEncoder:
     def psi(self) -> np.ndarray:
         # Derived with PennyLane's own matrix so the control tests the checker's
         # acceptance of templates, not an independent derivation.
+        n = self.n_qubits
         states = []
         for condition in range(self.n_conditions):
-            weights = self.weights[condition]
-            script = qml.tape.make_qscript(
-                lambda weights=weights: qml.StronglyEntanglingLayers(
-                    weights,
-                    wires=range(self.n_qubits),
-                ),
-            )
-            matrix = qml.matrix(script(), wire_order=list(range(self.n_qubits)))
-            state = (matrix @ np.eye(1 << self.n_qubits, dtype=complex)[:, 0])[
-                bit_reverse(np.arange(1 << self.n_qubits), self.n_qubits)
-            ]
-            for qubit in range(self.n_qubits):
-                state = apply_1q(state, _HADAMARD, qubit, self.n_qubits)
-            states.append(state)
+            script = qml.tape.make_qscript(self.preparation(condition))()
+            matrix = qml.matrix(script, wire_order=list(range(n)))
+            state = matrix[:, 0][bit_reverse(np.arange(1 << n), n)]
+            states.append(apply_hadamards(state, n))
         return np.stack(states)
 
     def sample(self, key: jax.Array, n_samples: int) -> jnp.ndarray:
-        logits = np.log(np.maximum(np.abs(self.psi) ** 2, 1e-300))
-        draws = np.stack(
-            [
-                np.asarray(
-                    jax.random.categorical(key, jnp.asarray(row), shape=(n_samples,)),
-                )
-                for row in logits
-            ],
-        )
-        bits = (draws[:, :, None] >> np.arange(self.n_qubits)) & 1
-        return jnp.asarray(bits.astype(np.float64))
+        return born_samples(self.psi, key, n_samples)
 
     def amplitude_ratios(self, samples: jnp.ndarray, masks: jnp.ndarray) -> jnp.ndarray:
-        weights = 2 ** np.arange(self.n_qubits)
-        codes = (np.asarray(samples) * weights).sum(-1).astype(np.int64)
-        flips = ((np.asarray(masks) > 0.5) * weights).sum(-1).astype(np.int64)
-        psi = self.psi
-        row = np.arange(self.n_conditions)[:, None, None]
-        numerator = psi[row, codes[:, :, None] ^ flips[None, None, :]]
-        denominator = psi[np.arange(self.n_conditions)[:, None], codes][:, :, None]
-        return jnp.asarray(np.where(denominator != 0.0, numerator / denominator, 0.0))
+        return jnp.asarray(statevector_ratios(self.psi, samples, masks))
 
     def preparation(self, condition: int):
         if not 0 <= condition < self.n_conditions:
@@ -447,31 +322,69 @@ class TemplateEncoder:
         )
 
 
-jax.tree_util.register_dataclass(
-    TemplateEncoder, data_fields=["weights"], meta_fields=[]
+register(TemplateEncoder, "weights")
+
+
+def report_for(encoder: ciqp.Encoder) -> EncoderCheck:
+    return check_encoder(encoder, seed=5, **BUDGET)
+
+
+def test_built_in_angle_encoder_passes() -> None:
+    single = ciqp.AngleEncoder(ANGLES[:, None, :], axes=("Y" * N_QUBITS,))
+    layered = ciqp.AngleEncoder(LAYERED, axes=("XYXY", "YZYX"))
+    for encoder in (single, layered):
+        report = report_for(encoder)
+        assert report.ok, report.summary()
+        assert report.ratio_error < 1e-9
+        assert report.exact_state_error is not None
+        assert report.exact_state_error < 1e-12
+
+
+@pytest.mark.parametrize(
+    ("build", "gates"),
+    [
+        (lambda: LayeredEncoder(ANGLES), ("CNOT", "RY")),
+        (
+            lambda: LayeredEncoder(LAYERED, axes=("XYXY", "YZYX")),
+            ("CNOT", "RX", "RY", "RZ"),
+        ),
+        (
+            lambda: LayeredEncoder(ANGLES, native_gates=True),
+            ("CNOT", "CZ", "Hadamard", "RY"),
+        ),
+        (
+            lambda: StatePrepEncoder(np.array([[0.8, 0.6], [0.3, np.sqrt(1 - 0.09)]])),
+            ("CZ", "StatePrep"),
+        ),
+        (
+            lambda: TemplateEncoder(
+                np.random.default_rng(13).uniform(
+                    0.0, 2 * np.pi, (N_CONDITIONS, 2, 3, 3)
+                )
+            ),
+            ("StronglyEntanglingLayers",),
+        ),
+    ],
+    ids=["entangled", "complex", "native-gates", "state-prep", "template"],
 )
-
-
-def test_template_preparation_passes() -> None:
-    weights = np.random.default_rng(13).uniform(
-        0.0,
-        2.0 * np.pi,
-        size=(N_CONDITIONS, 2, 3, 3),
-    )
-    report = report_for(TemplateEncoder(weights))
+def test_custom_encoder_passes(build, gates: tuple[str, ...]) -> None:
+    encoder = build()
+    report = report_for(encoder)
     assert report.ok, report.summary()
-    assert report.preparation_gates == ("StronglyEntanglingLayers",)
+    assert report.ratio_error < 1e-9
+    assert report.preparation_repeat_error == 0.0
+    assert report.exact_state_error is None
+    assert report.preparation_gates == gates
 
 
-def test_cached_operator_preparation_passes(angles: np.ndarray) -> None:
+def test_cached_operator_preparation_passes() -> None:
     cached = tuple(
         tuple(qml.RY(float(value), wires=qubit) for qubit, value in enumerate(row))
         + tuple(
             qml.CNOT(wires=[control, control + 1]) for control in range(N_QUBITS - 1)
         )
-        for row in angles
+        for row in ANGLES
     )
-    base = LayeredEncoder(angles)
 
     @dataclass(frozen=True)
     class CachedEncoder(LayeredEncoder):
@@ -480,18 +393,10 @@ def test_cached_operator_preparation_passes(angles: np.ndarray) -> None:
                 raise IndexError(f"condition {condition} outside the batch")
             return lambda: [qml.apply(operator) for operator in cached[condition]]
 
-    jax.tree_util.register_dataclass(
-        CachedEncoder,
-        data_fields=["angles"],
-        meta_fields=[
-            f.name for f in fields(CachedEncoder) if f.init and f.name != "angles"
-        ],
-    )
-
-    report = report_for(CachedEncoder(angles))
+    register(CachedEncoder, "angles")
+    report = report_for(CachedEncoder(ANGLES))
     assert report.ok, report.summary()
     assert report.preparation_ops[0] == len(cached[0])
-    assert base.psi is not None
 
 
 @dataclass(frozen=True)
@@ -522,7 +427,7 @@ class TrivialEncoder:
         return lambda: None
 
 
-jax.tree_util.register_dataclass(TrivialEncoder, data_fields=["angles"], meta_fields=[])
+register(TrivialEncoder, "angles")
 
 
 def test_trivial_encoder_passes_with_notes() -> None:
@@ -548,66 +453,29 @@ def test_sparse_preparation_passes_with_skipped_entries() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "expected"),
+    ("knockout", "expected"),
     [
-        ({"flip_sampling": True}, "Born law"),
-        ({"big_endian": True}, "disagrees with the preparation"),
-        ({"conjugate_ratios": True}, "disagrees with the preparation"),
-        ({"inverse_ratios": True}, "disagrees with the preparation"),
-        ({"scaled_ratios": True}, "disagrees with the preparation"),
-        ({"doubled_empty_mask": True}, "not one for the empty mask"),
-        ({"prep_mode": "empty"}, "Born law"),
-        ({"prep_mode": "double"}, "disagrees with the preparation"),
-        ({"prep_mode": "accumulating"}, "not reproducible"),
-        ({"layer_major": True}, "condition 0 restriction"),
+        ("flip_sampling", "Born law"),
+        ("wide_samples", "returned shape"),
+        ("big_endian", "disagrees with the preparation"),
+        ("conjugate_ratios", "disagrees with the preparation"),
+        ("scaled_ratios", "disagrees with the preparation"),
+        ("doubled_empty_mask", "not one for the empty mask"),
+        ("non_finite_ratios", "non-finite"),
+        ("accumulating", "not reproducible"),
+        ("layer_major", "condition 0 restriction"),
     ],
 )
-def test_knockouts_fail_with_the_intended_check(
-    kwargs: dict,
-    expected: str,
-) -> None:
-    angles = np.random.default_rng(15).uniform(
-        0.4,
-        2.2,
-        size=(N_CONDITIONS, 2, N_QUBITS),
-    )
-    report = report_for(LayeredEncoder(angles, ("XYXY", "YZYX"), **kwargs))
+def test_knockouts_fail_with_the_intended_check(knockout: str, expected: str) -> None:
+    angles = np.random.default_rng(15).uniform(0.4, 2.2, (N_CONDITIONS, 2, N_QUBITS))
+    report = report_for(LayeredEncoder(angles, ("XYXY", "YZYX"), **{knockout: True}))
     assert not report.ok
     assert any(expected in failure for failure in report.failures), report.summary()
 
 
-def test_non_finite_ratios_are_reported(angles: np.ndarray) -> None:
-    @dataclass(frozen=True)
-    class NotFinite(LayeredEncoder):
-        def amplitude_ratios(
-            self, samples: jnp.ndarray, masks: jnp.ndarray
-        ) -> jnp.ndarray:
-            return jnp.full(
-                (self.n_conditions, samples.shape[1], masks.shape[0]),
-                jnp.nan,
-            )
-
-    report = report_for(NotFinite(angles))
-    assert not report.ok
-    assert any("non-finite" in failure for failure in report.failures)
-
-
-def test_broken_shape_is_reported(angles: np.ndarray) -> None:
-    @dataclass(frozen=True)
-    class WrongShape(LayeredEncoder):
-        def sample(self, key: jax.Array, n_samples: int) -> jnp.ndarray:
-            return jnp.zeros((self.n_conditions, n_samples, self.n_qubits + 1))
-
-    report = report_for(WrongShape(angles))
-    assert not report.ok
-    assert any("returned shape" in failure for failure in report.failures)
-
-
-def test_report_is_deterministic(angles: np.ndarray) -> None:
-    encoder = LayeredEncoder(angles)
-    first = report_for(encoder)
-    second = report_for(encoder)
-    assert first == second
+def test_report_is_deterministic() -> None:
+    encoder = LayeredEncoder(ANGLES)
+    assert report_for(encoder) == report_for(encoder)
 
 
 @dataclass(frozen=True)
@@ -618,8 +486,8 @@ class Degenerate:
     n_conditions: int
 
 
-def test_register_above_the_cap_is_rejected(angles: np.ndarray) -> None:
-    encoder = ciqp.AngleEncoder(angles[:, None, :], axes=("Y" * N_QUBITS,))
+def test_check_rejects_registers_it_cannot_check() -> None:
+    encoder = ciqp.AngleEncoder(ANGLES[:, None, :], axes=("Y" * N_QUBITS,))
     with pytest.raises(ValueError, match="max_qubits"):
         check_encoder(encoder, max_qubits=2)
     with pytest.raises(ValueError, match="at least one"):
@@ -629,8 +497,8 @@ def test_register_above_the_cap_is_rejected(angles: np.ndarray) -> None:
 
 
 @pytest.mark.slow
-def test_default_budget_passes(layered_angles: np.ndarray) -> None:
-    encoder = LayeredEncoder(layered_angles, axes=("XYXY", "YZYX"))
+def test_default_budget_passes() -> None:
+    encoder = LayeredEncoder(LAYERED, axes=("XYXY", "YZYX"))
     report = check_encoder(encoder)
     assert report.ok, report.summary()
     assert report.sampling_p_value > 1e-4

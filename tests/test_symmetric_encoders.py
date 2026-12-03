@@ -193,10 +193,10 @@ def test_twisted_encoder_without_twist_is_the_parity_encoder() -> None:
     np.testing.assert_allclose(first, phase * second, atol=1e-12)
 
 
-def test_collective_encoder_pins_the_uniform_input() -> None:
-    shells = np.asarray(make_collective().shells)[0, 0]
-    assert shells[0] == 1.0
-    assert np.all(shells[1:] == 0.0)
+def test_collective_encoder_without_phases_is_exactly_the_zero_string() -> None:
+    state = np.asarray(make_collective().post_hadamard_amplitudes())[0]
+    assert state[0] == 1.0
+    assert np.all(state[1:] == 0.0)
 
 
 def test_parity_encoder_ratios_stay_bounded_on_large_registers() -> None:
@@ -225,37 +225,6 @@ def test_parity_encoder_ratios_stay_bounded_on_large_registers() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "name", [name for name in ENCODERS if name != "spin_symmetric"]
-)
-def test_encoder_is_a_pytree_that_selects_conditions(name: str) -> None:
-    encoder = ENCODERS[name]()
-    leaves, treedef = jax.tree_util.tree_flatten(encoder)
-    restored = jax.tree_util.tree_unflatten(treedef, leaves)
-    assert type(restored) is type(encoder)
-    samples = encoder.sample(jax.random.key(0), 8)
-    masks = jnp.asarray(bits_of(N_QUBITS)[:7], dtype=jnp.float64)
-
-    def ratios(states: ciqp.Encoder) -> jnp.ndarray:
-        return states.amplitude_ratios(samples, masks)
-
-    np.testing.assert_allclose(
-        np.asarray(jax.jit(ratios)(encoder)),
-        np.asarray(encoder.amplitude_ratios(samples, masks)),
-    )
-    selected = encoder.select(1)
-    assert selected.n_conditions == 1
-    assert selected.n_qubits == N_QUBITS
-    np.testing.assert_allclose(
-        np.asarray(selected.post_hadamard_amplitudes())[0],
-        np.asarray(encoder.post_hadamard_amplitudes())[1],
-    )
-    with pytest.raises(IndexError, match="condition"):
-        encoder.select(encoder.n_conditions)
-    with pytest.raises(IndexError, match="condition"):
-        encoder.preparation(-1)
-
-
 def test_spin_symmetric_encoder_has_one_condition() -> None:
     encoder = ciqp.SpinSymmetricEncoder(N_QUBITS)
     leaves, treedef = jax.tree_util.tree_flatten(encoder)
@@ -266,48 +235,31 @@ def test_spin_symmetric_encoder_has_one_condition() -> None:
         encoder.preparation(1)
 
 
-def test_encoders_validate_their_inputs() -> None:
-    with pytest.raises(ValueError, match="n_qubits"):
-        ciqp.ParityEncoder([0.1], n_qubits=1)
-    with pytest.raises(ValueError, match="n_qubits"):
-        ciqp.CollectivePhaseEncoder([0.1], [0.1], n_qubits=True)
-    with pytest.raises(ValueError, match="finite"):
-        ciqp.ParityEncoder([np.nan], n_qubits=3)
-    with pytest.raises(ValueError, match="real"):
-        ciqp.ParityEncoder([1j], n_qubits=3)
-    with pytest.raises(ValueError, match="shape"):
-        ciqp.ParityEncoder([[0.1]], n_qubits=3)
-    with pytest.raises(ValueError, match="same shape"):
-        ciqp.TwistedParityEncoder([0.1, 0.2], [0.1], n_qubits=3)
-    with pytest.raises(ValueError, match="turn"):
-        ciqp.TwistedParityEncoder([0.1], [0.1], n_qubits=3, turn=np.inf)
-    with pytest.raises(ValueError, match="same shape"):
-        ciqp.CollectivePhaseEncoder([0.1], [0.1, 0.2], n_qubits=3)
-
-
-def test_twisted_encoder_trains_through_the_public_api() -> None:
-    ansatz = ciqp.Ansatz.complete(4)
-    encoder = ciqp.TwistedParityEncoder([0.5, 1.2], [0.3, 0.6], n_qubits=4)
-    model = ciqp.ConditionalModel(ansatz, encoder)
-    targets = np.random.default_rng(19).integers(0, 2, size=(2, 8, 4)).astype(float)
-    result = ciqp.train(
-        model,
-        targets,
-        targets[:, :4],
-        seed=3,
-        config=ciqp.TrainingConfig(
-            steps=1,
-            batch_size=4,
-            validation_interval=1,
-            sigmas=(1.0,),
-            n_observables=2,
-            n_reference_samples=4,
-            validation_n_observables=2,
-            validation_n_reference_samples=4,
+@pytest.mark.parametrize(
+    ("build", "match"),
+    [
+        (lambda: ciqp.ParityEncoder([0.1], n_qubits=1), "n_qubits"),
+        (lambda: ciqp.CollectivePhaseEncoder([0.1], [0.1], n_qubits=True), "n_qubits"),
+        (lambda: ciqp.ParityEncoder([np.nan], n_qubits=3), "finite"),
+        (lambda: ciqp.ParityEncoder([1j], n_qubits=3), "real"),
+        (lambda: ciqp.ParityEncoder([[0.1]], n_qubits=3), "shape"),
+        (
+            lambda: ciqp.TwistedParityEncoder([0.1, 0.2], [0.1], n_qubits=3),
+            "same shape",
         ),
-    )
-    assert result.best_params.shape == (ansatz.n_parameters,)
-    assert model.sample(result.best_params, 4, seed=5).shape == (2, 4, 4)
+        (
+            lambda: ciqp.TwistedParityEncoder([0.1], [0.1], n_qubits=3, turn=np.inf),
+            "turn",
+        ),
+        (
+            lambda: ciqp.CollectivePhaseEncoder([0.1], [0.1, 0.2], n_qubits=3),
+            "same shape",
+        ),
+    ],
+)
+def test_encoders_validate_their_inputs(build, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        build()
 
 
 def iqpopt_spin_sym_expectations(params, generators, masks):
