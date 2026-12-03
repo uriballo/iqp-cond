@@ -5,12 +5,13 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import ClassVar
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .base import _safe_ratio, select_condition
+from .base import _ConditionBatch, _safe_ratio
 
 __all__ = ["AngleEncoder", "layered_amplitudes"]
 
@@ -159,11 +160,14 @@ def _product_log_ratios(
 
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, init=False)
-class AngleEncoder:
+class AngleEncoder(_ConditionBatch):
     """Product-state encoder with stacked single-qubit rotation layers."""
 
     angles: jnp.ndarray
     axes: tuple[tuple[str, ...], ...]
+
+    _data_fields: ClassVar[tuple[str, ...]] = ("angles",)
+    _meta_fields: ClassVar[tuple[str, ...]] = ("axes",)
 
     def __init__(
         self,
@@ -187,29 +191,6 @@ class AngleEncoder:
         )
         object.__setattr__(self, "angles", values)
         object.__setattr__(self, "axes", normalized)
-
-    def tree_flatten(
-        self,
-    ) -> tuple[tuple[jnp.ndarray], tuple[tuple[str, ...], ...]]:
-        """Return the dynamic angles and static axes for JAX transformations."""
-        return (self.angles,), self.axes
-
-    @classmethod
-    def tree_unflatten(
-        cls,
-        axes: tuple[tuple[str, ...], ...],
-        values: tuple[jnp.ndarray],
-    ) -> AngleEncoder:
-        """Rebuild a traced encoder without revalidating its angles."""
-        instance = object.__new__(cls)
-        object.__setattr__(instance, "angles", values[0])
-        object.__setattr__(instance, "axes", axes)
-        return instance
-
-    @property
-    def n_conditions(self) -> int:
-        """Number of conditions in the batch."""
-        return int(self.angles.shape[0])
 
     @property
     def n_qubits(self) -> int:
@@ -269,16 +250,9 @@ class AngleEncoder:
             ]
         )
 
-    def select(self, condition: int) -> AngleEncoder:
-        """Return this encoder restricted to one condition."""
-        if not 0 <= condition < self.n_conditions:
-            raise IndexError(f"condition {condition} outside the batch")
-        return select_condition(self, condition)
-
     def preparation(self, condition: int) -> Callable[[], None]:
         """Return a callable queuing this condition's rotation layers."""
-        if not 0 <= condition < self.n_conditions:
-            raise IndexError(f"condition {condition} outside the batch")
+        self._check_condition(condition)
         import pennylane as qml
 
         rotations = {"X": qml.RX, "Y": qml.RY, "Z": qml.RZ}
