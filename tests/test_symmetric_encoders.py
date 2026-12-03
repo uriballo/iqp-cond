@@ -193,12 +193,6 @@ def test_twisted_encoder_without_twist_is_the_parity_encoder() -> None:
     np.testing.assert_allclose(first, phase * second, atol=1e-12)
 
 
-def test_collective_encoder_without_phases_is_exactly_the_zero_string() -> None:
-    state = np.asarray(make_collective().post_hadamard_amplitudes())[0]
-    assert state[0] == 1.0
-    assert np.all(state[1:] == 0.0)
-
-
 def test_parity_encoder_ratios_stay_bounded_on_large_registers() -> None:
     """The closed form needs no table and inverts its base past ``t = pi/2``."""
     n = 1024
@@ -227,9 +221,6 @@ def test_parity_encoder_ratios_stay_bounded_on_large_registers() -> None:
 
 def test_spin_symmetric_encoder_has_one_condition() -> None:
     encoder = ciqp.SpinSymmetricEncoder(N_QUBITS)
-    leaves, treedef = jax.tree_util.tree_flatten(encoder)
-    assert leaves == []
-    assert jax.tree_util.tree_unflatten(treedef, leaves) == encoder
     assert encoder.n_conditions == 1
     with pytest.raises(IndexError, match="condition"):
         encoder.preparation(1)

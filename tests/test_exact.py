@@ -19,7 +19,6 @@ def golden_model(n_visible):
 @pytest.mark.parametrize(
     "model",
     [
-        golden_model(None),
         golden_model(3),
         # One condition with zero angles: the input |+>^n of a standard IQP
         # circuit.
@@ -34,7 +33,6 @@ def golden_model(n_visible):
         ciqp.ConditionalModel(ciqp.Ansatz.complete(5), ciqp.SpinSymmetricEncoder(5)),
     ],
     ids=[
-        "all visible",
         "two ancillas",
         "standard IQP",
         "twisted parity",

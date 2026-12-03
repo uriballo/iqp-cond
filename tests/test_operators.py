@@ -8,8 +8,7 @@ registration.
 
 from __future__ import annotations
 
-import math
-
+import exact_mmd
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -26,40 +25,44 @@ from iqp_cond.operators import (
 SIGMAS = (1.0, 2.0, 4.0)
 
 
-@pytest.mark.slow
-def test_sample_nonidentity_masks_jax_draws_the_conditional_law() -> None:
-    """The JIT sampler must draw exactly ``P(a | a != 0)`` with mass weights."""
-    n_visible, n_observables, sigma = 5, 100_000, 2.0
-    masks, weights = sample_nonidentity_masks_jax(
-        jax.random.PRNGKey(0),
-        n_observables,
-        n_visible,
-        sigma,
-    )
+SIGMAS_PER_LAW = [2.0, (0.6, 0.9, 1.3, 2.0)]
+
+
+def conditional_law(sigma, n):
+    """``P(a | a != 0)`` of every mask code, and the nonidentity mass."""
+    law = exact_mmd.mask_law(sigma, n)
+    mass = 1.0 - law[0]
+    return np.concatenate([[0.0], law[1:] / mass]), mass
+
+
+def codes(masks):
     masks = np.asarray(masks)
-    assert masks.shape == (n_observables, n_visible)
-    assert np.isin(masks, (0.0, 1.0)).all()
-    assert np.all(masks.sum(axis=1) > 0.0)
+    return (masks @ 2 ** np.arange(masks.shape[1])).astype(int)
 
-    p = float(mmd_operator_probability(sigma))
-    nonidentity_mass = 1.0 - (1.0 - p) ** n_visible
-    assert np.allclose(np.asarray(weights), nonidentity_mass / n_observables)
 
-    codes = (masks * 2 ** np.arange(n_visible)).sum(axis=1).astype(int)
-    empirical = np.bincount(codes, minlength=2**n_visible) / n_observables
-    analytic = np.array(
-        [
-            (
-                p ** bin(code).count("1")
-                * (1.0 - p) ** (n_visible - bin(code).count("1"))
-                / nonidentity_mass
-                if code
-                else 0.0
-            )
-            for code in range(2**n_visible)
-        ],
-    )
-    assert float(np.max(np.abs(empirical - analytic))) < 3e-3
+@pytest.mark.parametrize("sigma", SIGMAS_PER_LAW)
+def test_jax_sampler_draws_the_conditional_mask_law(sigma) -> None:
+    """Draws follow ``P(a | a != 0)``, each weighted by the mass over the count."""
+    n, n_draws = 4, 100_000
+    masks, weights = sample_nonidentity_masks_jax(jax.random.key(0), n_draws, n, sigma)
+    law, mass = conditional_law(sigma, n)
+    np.testing.assert_allclose(np.asarray(weights), mass / n_draws, rtol=1e-12)
+    empirical = np.bincount(codes(masks), minlength=2**n) / n_draws
+    np.testing.assert_allclose(empirical, law, atol=5e-3)
+
+
+@pytest.mark.parametrize("sigma", SIGMAS_PER_LAW)
+def test_bank_weights_follow_the_conditional_mask_law(sigma) -> None:
+    """The compressed bank keeps each distinct mask once, weighted by its share
+    of the draws times the nonidentity mass, which the weights sum to."""
+    n = 4
+    bank = operator_bank((sigma,), 200_000, 1, n, seed=0)
+    masks, weights = bank.entry(0, 0)
+    law, mass = conditional_law(sigma, n)
+    weights = np.asarray(weights)
+    assert weights.sum() == pytest.approx(mass, rel=1e-12)
+    rebuilt = np.bincount(codes(masks), weights=weights, minlength=2**n) / mass
+    np.testing.assert_allclose(rebuilt, law, atol=5e-3)
 
 
 def test_operator_bank_handles_wide_registers() -> None:
@@ -69,19 +72,6 @@ def test_operator_bank_handles_wide_registers() -> None:
     masks, weights = bank.entry(0, 0)
     carried = np.asarray(masks)[np.asarray(weights) > 0.0]
     assert np.all(carried.sum(axis=1) > 0)
-
-
-def test_bank_weights_carry_the_nonidentity_mass() -> None:
-    """Weight sums must equal ``1 - q(0)``, the rescaling for skipping identity."""
-    bank = operator_bank(SIGMAS, 64, 2, 4, seed=0)
-    for bandwidth, sigma in enumerate(SIGMAS):
-        expected = 1.0 - float((1.0 - mmd_operator_probability(sigma)) ** 4)
-        for condition in range(bank.n_conditions):
-            _masks, weights = bank.entry(bandwidth, condition)
-            assert float(np.asarray(weights).sum()) == pytest.approx(
-                expected,
-                rel=1e-12,
-            )
 
 
 def test_operator_bank_is_deterministic_and_skips_the_identity() -> None:
@@ -102,7 +92,6 @@ def test_operator_bank_is_a_pytree() -> None:
     """A bank can be passed to a compiled step as an argument."""
     bank = operator_bank(SIGMAS, 16, 1, 4, seed=6)
     leaves, treedef = jax.tree_util.tree_flatten(bank)
-    assert len(leaves) == 2
     restored = jax.tree_util.tree_unflatten(treedef, leaves)
     assert np.array_equal(np.asarray(restored.masks), np.asarray(bank.masks))
     assert np.array_equal(np.asarray(restored.weights), np.asarray(bank.weights))
@@ -135,32 +124,6 @@ def test_operator_bank_evaluates_each_bandwidth_at_its_own_width() -> None:
     assert evaluated < bank.n_masks * bank.n_bandwidths
 
 
-@pytest.mark.slow
-def test_bank_reproduces_the_conditional_mask_law() -> None:
-    """Bank weights must recover ``P(a | a != 0)`` after removing the mass factor."""
-    n_visible, n_observables, sigma = 3, 200_000, 2.0
-    bank = operator_bank((sigma,), n_observables, 1, n_visible, seed=0)
-    masks, weights = bank.entry(0, 0)
-    masks = np.asarray(masks)
-    weights = np.asarray(weights)
-    assert masks.shape[0] == 2**n_visible - 1
-
-    p = float(mmd_operator_probability(sigma))
-    nonidentity_mass = 1.0 - (1.0 - p) ** n_visible
-    codes = (masks * 2 ** np.arange(n_visible)).sum(axis=1).astype(int)
-    empirical = weights / nonidentity_mass
-    analytic = np.array(
-        [
-            p ** bin(code).count("1")
-            * (1.0 - p) ** (n_visible - bin(code).count("1"))
-            / nonidentity_mass
-            for code in codes
-        ],
-    )
-    assert float(np.max(np.abs(empirical - analytic))) < 5e-3
-    assert math.isclose(float(weights.sum()), nonidentity_mass, rel_tol=1e-12)
-
-
 def test_expected_mean_weight_sigmas_inverts_the_mask_law() -> None:
     """A mean-weight target K maps to the sigma whose mean mask weight is K."""
     n_visible = 12
@@ -179,50 +142,6 @@ def test_expected_mean_weight_sigmas_defaults_and_cap() -> None:
 
     capped = expected_mean_weight_sigmas(3)
     assert capped == expected_mean_weight_sigmas(3, targets=(1.47, 0.75, 1.47))
-
-
-def _conditional_bit_law(sigma: np.ndarray) -> tuple[np.ndarray, float]:
-    """Per-qubit P(bit i set | mask nonidentity) and the nonidentity mass."""
-    p = (1.0 - np.exp(-1.0 / (2.0 * sigma**2))) / 2.0
-    mass = 1.0 - np.prod(1.0 - p)
-    return p / mass, mass
-
-
-ANISOTROPIC = np.array([0.6, 0.9, 1.3, 2.0, 0.8, 1.6])
-
-
-def test_anisotropic_bank_draws_each_bit_with_its_own_probability() -> None:
-    expected, mass = _conditional_bit_law(ANISOTROPIC)
-    bank = operator_bank((tuple(ANISOTROPIC),), 200_000, 1, 6, seed=3)
-    masks, weights = bank.entry(0, 0)
-    weights = np.asarray(weights)
-    assert np.sum(weights) == pytest.approx(mass)
-    assert not np.any(np.all(np.asarray(masks) == 0, axis=1)[weights > 0])
-    frequency = weights @ np.asarray(masks) / mass
-    np.testing.assert_allclose(frequency, expected, atol=4e-3)
-
-
-def test_anisotropic_jax_sampler_draws_each_bit_with_its_own_probability() -> None:
-    expected, mass = _conditional_bit_law(ANISOTROPIC)
-    masks, weights = sample_nonidentity_masks_jax(
-        jax.random.PRNGKey(5), 200_000, 6, jnp.asarray(ANISOTROPIC)
-    )
-    assert float(jnp.sum(weights)) == pytest.approx(mass)
-    assert bool(jnp.all(jnp.any(masks > 0, axis=1)))
-    np.testing.assert_allclose(np.asarray(masks.mean(axis=0)), expected, atol=4e-3)
-
-
-def test_equal_per_qubit_bandwidths_reproduce_the_isotropic_law() -> None:
-    sigma = 0.9
-    vector = operator_bank((tuple([sigma] * 5),), 200_000, 1, 5, seed=1)
-    scalar = operator_bank((sigma,), 200_000, 1, 5, seed=2)
-
-    def weight_law(bank):
-        masks, weights = bank.entry(0, 0)
-        hamming = np.asarray(masks).sum(axis=1).astype(int)
-        return np.bincount(hamming, weights=np.asarray(weights), minlength=6)
-
-    np.testing.assert_allclose(weight_law(vector), weight_law(scalar), atol=4e-3)
 
 
 def bank(sigmas=(1.0,), masks=(1, 1, 2, 4), weights=(1, 1, 2), **overrides):

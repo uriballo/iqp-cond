@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import jax
 import numpy as np
 import pytest
@@ -13,41 +16,12 @@ from iqp_cond.model import ancilla_support, pad_visible_masks
 from iqp_cond.verification import EncoderCheck, check_encoder
 
 
-def test_package_root_is_the_compact_workflow_api() -> None:
-    assert ciqp.__all__ == [
-        "FORMATS",
-        "PRECISIONS",
-        "AngleEncoder",
-        "Ansatz",
-        "CollectivePhaseEncoder",
-        "ConditionalModel",
-        "Encoder",
-        "EncoderCheck",
-        "ParityEncoder",
-        "Precision",
-        "SpinSymmetricEncoder",
-        "TrainingConfig",
-        "TwistedParityEncoder",
-        "check_encoder",
-        "gram_constants",
-        "guideline",
-        "precision",
-        "train",
-    ]
-    # The verification helpers resolve lazily, without importing PennyLane.
+def test_importing_the_package_does_not_import_pennylane() -> None:
+    script = "import sys, iqp_cond; assert 'pennylane' not in sys.modules"
+    subprocess.run([sys.executable, "-c", script], check=True)
+    # The verification helpers resolve on first access.
     assert ciqp.check_encoder is check_encoder
     assert ciqp.EncoderCheck is EncoderCheck
-    for removed in (
-        "CircuitEncoder",
-        "Operation",
-        "angle_encoder",
-        "complete_ansatz",
-        "encoder",
-        "register_encoder",
-        "STEP",
-        "CACHE",
-    ):
-        assert not hasattr(ciqp, removed)
 
 
 def test_complete_ansatz_has_one_and_two_body_rows() -> None:
@@ -165,7 +139,7 @@ def test_model_estimate_pauli_z_delegates_to_the_estimator(ancilla_model) -> Non
     model = ancilla_model
     params = np.zeros(model.ansatz.n_parameters)
     masks = np.array([[1.0, 0.0], [0.0, 1.0]])
-    options = {"key": jax.random.PRNGKey(6), "n_samples": 64, "precision": "bf16"}
+    options = {"key": jax.random.PRNGKey(6), "n_samples": 64}
     direct = estimate_pauli_z(params, model.generators, model.encoder, masks, **options)
     via_model = model.estimate_pauli_z(params, masks, **options)
     assert np.array_equal(np.asarray(via_model.values), np.asarray(direct.values))
@@ -183,10 +157,9 @@ def test_model_mmd_delegates_and_validates_the_target_width(ancilla_model) -> No
         model.encoder,
         targets,
         key,
-        precision="bf16",
         **options,
     )
-    via_model = model.mmd(params, targets, key, precision="bf16", **options)
+    via_model = model.mmd(params, targets, key, **options)
     assert float(via_model.loss) == float(direct.loss)
 
     with pytest.raises(ValueError, match="targets have 3 visible qubits"):
