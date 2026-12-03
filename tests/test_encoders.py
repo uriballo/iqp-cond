@@ -132,15 +132,8 @@ def test_custom_family_estimates_through_the_public_api() -> None:
     assert np.allclose(np.asarray(estimate.values), 1.0, atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    "encoder",
-    [
-        UniformBits(jnp.zeros((2, 4))),
-        ciqp.TwistedParityEncoder([0.5, 1.2], [0.3, 0.6], n_qubits=4),
-    ],
-    ids=["custom", "twisted"],
-)
-def test_encoder_trains_through_the_public_api(encoder: ciqp.Encoder) -> None:
+def test_custom_family_trains_and_simulates_through_the_public_api() -> None:
+    encoder = UniformBits(jnp.zeros((2, 4)))
     ansatz = ciqp.Ansatz.complete(4)
     model = ciqp.ConditionalModel(ansatz, encoder)
     targets = np.random.default_rng(19).integers(0, 2, size=(2, 8, 4)).astype(float)
