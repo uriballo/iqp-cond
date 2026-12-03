@@ -39,21 +39,6 @@ __all__ = [
 ]
 
 
-def _validated_generators(generators: jnp.ndarray | np.ndarray) -> jnp.ndarray:
-    """Return binary generator rows as float64, or raise.
-
-    The diagonal phase is defined for bitmasks only.  The estimator reads rows
-    modulo two, so a non-binary row would silently describe a different
-    generator.  The constructor therefore rejects it.
-    """
-    rows = np.asarray(generators)
-    if rows.ndim != 2 or rows.shape[0] < 1 or rows.shape[1] < 1:
-        raise ValueError("generators must have shape (n_parameters, n_qubits)")
-    if not np.isfinite(rows).all() or not np.isin(rows, (0, 1)).all():
-        raise ValueError("generators must contain only zeros and ones")
-    return jnp.asarray(rows, dtype=jnp.float64)
-
-
 @dataclass(frozen=True)
 class Ansatz:
     """A bank of diagonal IQP generator masks.
@@ -66,7 +51,12 @@ class Ansatz:
     name: str = "custom"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "generators", _validated_generators(self.generators))
+        rows = np.asarray(self.generators)
+        if rows.ndim != 2 or rows.shape[0] < 1 or rows.shape[1] < 1:
+            raise ValueError("generators must have shape (n_parameters, n_qubits)")
+        if not np.isfinite(rows).all() or not np.isin(rows, (0, 1)).all():
+            raise ValueError("generators must contain only zeros and ones")
+        object.__setattr__(self, "generators", jnp.asarray(rows, dtype=jnp.float64))
 
     @property
     def n_qubits(self) -> int:
