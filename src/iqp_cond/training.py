@@ -134,33 +134,12 @@ class TrainingResult:
     loss_scales: np.ndarray
     skipped_steps: np.ndarray
     checkpoint_params: np.ndarray
+    train_conditions: np.ndarray
+    train_bandwidths: np.ndarray
+    train_batches: np.ndarray | None
 
 
 _LOSS_SCALE_GROWTH_INTERVAL = 2000
-
-
-def _batch_schedule(
-    n_conditions: int,
-    n_examples: int,
-    config: TrainingConfig,
-    seed: int,
-) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    return rng.integers(
-        0,
-        n_examples,
-        size=(config.steps, n_conditions, config.batch_size),
-    )
-
-
-def _bandwidth_schedule(n_bandwidths: int, steps: int, seed: int) -> np.ndarray:
-    rng = np.random.default_rng(seed + _BANDWIDTH_SEED_OFFSET)
-    return rng.integers(0, n_bandwidths, size=steps)
-
-
-def _condition_schedule(n_conditions: int, steps: int, seed: int) -> np.ndarray:
-    rng = np.random.default_rng(seed + _CONDITION_SEED_OFFSET)
-    return rng.integers(0, n_conditions, size=steps)
 
 
 def _validate_training_inputs(
@@ -450,8 +429,12 @@ def train(
     )
     optimizer = optax.adam(schedule)
     optimizer_state = optimizer.init(params)
-    bandwidth_indices = _bandwidth_schedule(len(sigmas), config.steps, seed)
-    condition_indices = _condition_schedule(n_conditions, config.steps, seed)
+    bandwidth_indices = np.random.default_rng(seed + _BANDWIDTH_SEED_OFFSET).integers(
+        0, len(sigmas), size=config.steps
+    )
+    condition_indices = np.random.default_rng(seed + _CONDITION_SEED_OFFSET).integers(
+        0, n_conditions, size=config.steps
+    )
     if moments:
         bank, sample_targets, batch_indices = training_targets, None, None
         reference_samples = np.full(
@@ -468,8 +451,10 @@ def train(
             else None
         )
         sample_targets = jnp.asarray(training_targets)
-        batch_indices = jnp.asarray(
-            _batch_schedule(n_conditions, training_targets.shape[1], config, seed)
+        batch_indices = np.random.default_rng(seed).integers(
+            0,
+            training_targets.shape[1],
+            size=(config.steps, n_conditions, config.batch_size),
         )
     settings, cell_settings = np.unique(
         np.stack([reference_samples, observables], -1).reshape(-1, 2),
@@ -533,7 +518,9 @@ def train(
                 jnp.asarray(condition_indices[start:stop]),
                 jnp.asarray(bandwidth_indices[start:stop]),
                 jnp.asarray(setting_indices[start:stop]),
-                None if batch_indices is None else batch_indices[start:stop],
+                None
+                if batch_indices is None
+                else jnp.asarray(batch_indices[start:stop]),
             ),
         )
         train_losses.append(losses)
@@ -566,4 +553,9 @@ def train(
         loss_scales=np.asarray(jnp.concatenate(loss_scales)),
         checkpoint_params=np.asarray(jnp.stack(checkpoint_params)),
         skipped_steps=np.flatnonzero(~np.asarray(jnp.concatenate(finite_steps))) + 1,
+        train_conditions=condition_indices,
+        train_bandwidths=bandwidth_indices,
+        train_batches=None
+        if batch_indices is None
+        else batch_indices[np.arange(config.steps), condition_indices],
     )

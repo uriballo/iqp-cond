@@ -15,7 +15,6 @@ import pytest
 import iqp_cond as ciqp
 from iqp_cond.loss import mmd
 from iqp_cond.operators import mmd_operator_probability, sample_nonidentity_masks_jax
-from iqp_cond.training import _bandwidth_schedule, _batch_schedule, _condition_schedule
 
 
 def correlated_rows(rng: np.random.Generator, n_rows: int, n_qubits: int) -> np.ndarray:
@@ -151,17 +150,15 @@ def test_each_update_uses_its_cells_reference_samples_and_observables() -> None:
     )
 
     reference_samples, observables = ciqp.guideline(training, config)
-    conditions = _condition_schedule(2, config.steps, seed)
-    bandwidths = _bandwidth_schedule(2, config.steps, seed)
-    batches = _batch_schedule(2, 64, config, seed)
-    for step, (condition, bandwidth) in enumerate(
-        zip(conditions, bandwidths, strict=True)
+    conditions, bandwidths = result.train_conditions, result.train_bandwidths
+    for step, (condition, bandwidth, batch) in enumerate(
+        zip(conditions, bandwidths, result.train_batches, strict=True)
     ):
         expected = mmd(
             params,
             model.generators,
             model.encoder.select(condition),
-            training[condition, batches[step, condition]][None],
+            training[condition, batch][None],
             jax.random.fold_in(jax.random.PRNGKey(seed), step),
             sigmas=(config.sigmas[bandwidth],),
             n_observables=int(observables[condition, bandwidth]),

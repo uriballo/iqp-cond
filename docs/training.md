@@ -64,3 +64,4 @@ Best parameters and scalar training history.
 - `validation_steps`, `validation_losses`, `selection_scores`, `checkpoint_params`: one entry per checkpoint, including step 0. The selection scores are the validation MMD unless `train` was given a `selection_metric`.
 - `loss_scales`: the loss scale used at each update, 1 unless the precision is loss-scaled.
 - `skipped_steps`: the 1-based updates that were skipped because their gradient overflowed.
+- `train_conditions`, `train_bandwidths`, `train_batches`: each update's cell, its condition and bandwidth indices, and the indices of its condition's training rows, `(steps, batch_size)`. `train_batches` is `None` for moment targets.
