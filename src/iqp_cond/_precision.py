@@ -915,6 +915,14 @@ class _Arithmetic:
         fp64 = self.precision.format_of(knob) == "fp64"
         return jnp.dtype(jnp.float64 if fp64 else jnp.float32)
 
+    def character_dtype(self) -> jnp.dtype:
+        """The dtype of the characters, ``+-1``: bf16 for native float32
+        products, whose every format holds them exactly, so no float32 copy is
+        made; otherwise the contraction's."""
+        dtype = self.dtype("gemm_accumulate")
+        native_fp32 = self._native and dtype == jnp.float32
+        return jnp.dtype(jnp.bfloat16) if native_fp32 else dtype
+
     def _site_key(self, knob: str) -> jax.Array | None:
         """A fresh key for a stochastic knob's rounding site, else ``None``."""
         if not self.precision.stochastic(knob):
@@ -979,7 +987,7 @@ class _Arithmetic:
             fast["gemm_inputs"],
             fast["phase_gradient"],
         )
-        product = contract(characters.astype(dtype), flips.astype(dtype))
+        product = contract(characters, flips.astype(dtype))
         if precision.gemm_accumulate in ("fp64", "fp32"):
             return product
         return self.round(product, "gemm_accumulate")

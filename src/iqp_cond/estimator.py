@@ -103,8 +103,8 @@ def _generator_supports(generators: jnp.ndarray) -> jnp.ndarray | None:
 
     Rows are padded with ``n_qubits``, an index past the last qubit.  ``None``
     when the generators are traced (their supports are not known while
-    tracing) or heavier than ``_GATHER_MAX_WEIGHT``; :func:`_parities` then
-    multiplies by the generator matrix.
+    tracing) or heavier than ``_GATHER_MAX_WEIGHT``; the parities then
+    multiply by the generator matrix.
     """
     if isinstance(generators, jax.core.Tracer):
         return None
@@ -118,18 +118,30 @@ def _generator_supports(generators: jnp.ndarray) -> jnp.ndarray | None:
     return jnp.asarray(supports)
 
 
-def _parities(
-    rows: jnp.ndarray, generators: jnp.ndarray, supports: jnp.ndarray | None
+def _sample_characters(
+    samples: jnp.ndarray,
+    generators: jnp.ndarray,
+    supports: jnp.ndarray | None,
+    arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return ``rows @ generators.T mod 2`` in ``rows``' dtype.
+    """Return ``1 - 2 (samples @ generators.T mod 2)``, ``(samples, generators)``.
 
-    The binary rows and generators give exact integer sums either way, so the
-    gather over ``supports`` and the matrix product agree bit for bit.
+    Gathered, each character is the product of its support's spins
+    ``1 - 2 z``, with a unit spin past the last qubit for the padding; the
+    matrix product sums in the contraction's dtype.  Both are exact, so they
+    agree bit for bit, and come in :meth:`_Arithmetic.character_dtype`.
     """
+    dtype = arithmetic.character_dtype()
     if supports is None:
-        return jnp.mod(rows @ generators.astype(rows.dtype).T, 2.0)
-    padded = jnp.pad(rows, ((0, 0), (0, 1)))
-    return jnp.mod(jnp.sum(padded[:, supports], axis=-1), 2.0)
+        accumulate = arithmetic.dtype("gemm_accumulate")
+        parities = jnp.mod(
+            samples.astype(accumulate) @ generators.astype(accumulate).T, 2.0
+        )
+        return (1.0 - 2.0 * parities).astype(dtype)
+    spins = jnp.pad(
+        1.0 - 2.0 * samples.astype(dtype), ((0, 0), (0, 1)), constant_values=1
+    )
+    return jnp.prod(spins[:, supports], axis=-1)
 
 
 def _flip_parities(
@@ -138,13 +150,18 @@ def _flip_parities(
     supports: jnp.ndarray | None,
     arithmetic: _Arithmetic,
 ) -> jnp.ndarray:
-    """Return which generators each mask flips, in the contraction's dtype.
+    """Return which generators each mask flips, ``(masks, generators)``.
 
+    Gathered, they come as uint8 zeros and ones, a quarter of float32's
+    memory traffic; the matrix product gives them in the contraction's dtype.
     They depend on the masks only, so the loss builds them once per block of
     observables rather than once per block of samples.
     """
-    masks = masks.astype(arithmetic.dtype("gemm_accumulate"))
-    return _parities(masks, generators, supports)
+    if supports is None:
+        dtype = arithmetic.dtype("gemm_accumulate")
+        return jnp.mod(masks.astype(dtype) @ generators.astype(dtype).T, 2.0)
+    padded = jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1)))
+    return jnp.sum(padded[:, supports], axis=-1, dtype=jnp.uint8) & 1
 
 
 def _phase_differences(
@@ -157,22 +174,19 @@ def _phase_differences(
 ) -> jnp.ndarray:
     """Return ``Delta_a f_theta(z)`` for every sample and mask.
 
-    Parities and characters are exact integers, built in the contraction's
-    dtype; the contraction rounds its inputs and accumulates in the GEMM
-    knobs' formats, and the phases are stored in the ``phases`` format.
+    Characters and flip parities are exact; the contraction rounds its inputs
+    and accumulates in the GEMM knobs' formats, and the phases are stored in
+    the ``phases`` format.
     """
     dtype = arithmetic.dtype("gemm_accumulate")
-    samples = samples.astype(dtype)
-    params = params.astype(dtype)
     # Flattening the leading (condition, sample) axes keeps both contractions
     # plain matrix products; under the loss's condition vmap, batched einsums
     # with the unit condition axis measured about a quarter slower on CPU.
     leading = samples.shape[:-1]
-    sample_parities = _parities(
-        samples.reshape(-1, samples.shape[-1]), generators, supports
+    sample_characters = _sample_characters(
+        samples.reshape(-1, samples.shape[-1]), generators, supports, arithmetic
     )
-    sample_characters = 1.0 - 2.0 * sample_parities
-    weighted_flips = -2.0 * flip_parities * params[None, :]
+    weighted_flips = -2.0 * flip_parities.astype(dtype) * params.astype(dtype)[None, :]
     phases = arithmetic.gemm(sample_characters, weighted_flips)
     phases = checkpoint_name(arithmetic.round(phases, "phases"), "phases")
     return phases.reshape(*leading, flip_parities.shape[0])
