@@ -1,16 +1,9 @@
 """Number formats for the operations of the estimator, the loss and training.
 
-:class:`Precision` names a format for each operation of a training step, and
-:data:`PRECISIONS` holds the uniform presets and ``"fp8_stochastic"``.
-:func:`quantize` and :func:`accumulate` emulate the formats: they round values,
-and sum them, as hardware working in the format would, while computing in the
-input's dtype.
-
-:class:`_Arithmetic` is the seam the estimator and the loss compute through:
-an fp64 knob runs the plain float64 expression, and any other knob rounds to
-its format and computes in float32.  With ``arithmetic="native"`` it rounds
-through the formats' hardware types and computes the two phase contractions in
-them, accumulating in fp32.
+:class:`Precision` names a format for each operation of a training step.
+:func:`quantize` and :func:`accumulate` emulate the formats, rounding and
+summing as hardware working in the format would.  :class:`_Arithmetic` is the
+seam the estimator and the loss compute through, emulated or native.
 """
 
 from __future__ import annotations
@@ -240,70 +233,50 @@ class Precision:
     """The number format of each operation in a training step.
 
     ``gemm_inputs`` rounds the parameters entering the phase contraction (the
-    other operand, the characters, is exactly ``±1``); ``gemm_accumulate`` is
-    the precision in which that contraction sums and returns the phases;
-    ``phases`` covers phase storage; ``cosines`` the cosine and sine (unset, it
-    follows ``phases``); ``statistics`` covers the per-sample values, their
-    sums and the loss assembly; and ``ratios`` covers encoder amplitude ratios.
+    other operand is exactly ``±1``); ``gemm_accumulate`` is the precision in
+    which that contraction sums and returns the phases; ``phases`` covers
+    phase storage; ``cosines`` the cosine and sine (unset, it follows
+    ``phases``); ``statistics`` the per-sample values, their sums and the loss
+    assembly; and ``ratios`` the encoder's amplitude ratios.  Each takes a
+    name from :data:`FORMATS`; the block-scaled formats apply to
+    ``gemm_inputs`` and ``phase_gradient`` only, blocked along the axis each
+    product sums over (the generators and the reference samples).
 
     The backward pass follows ``variant``: ``"uniform"`` rounds the gradient
     leaving each operation to that operation's format, and ``"split"`` runs
-    the backward computations in fp32.  ``phase_gradient`` and
-    ``backward_accumulate`` add roundings to the phase contraction's backward:
-    the gradient with respect to the phases is rounded to ``phase_gradient``
-    where it enters the backward contraction, which sums the gradient with
-    respect to the flips in ``backward_accumulate``, following
-    ``accumulation``.  Both round within the forward contraction's dtype
-    (float64 when ``gemm_accumulate`` is fp64, float32 otherwise).  Under the
-    uniform variant the variant's own roundings stay: the gradient reaching
-    the contraction is already rounded to ``phases`` (and, with
-    ``"hardware"`` accumulation, to ``gemm_accumulate``), the gradient leaving
-    it is rounded to ``gemm_inputs``, and an unset ``backward_accumulate``
-    sums as the forward contraction does.  Under the split variant only the
-    two knobs round, an unset one not at all, so the split variant isolates
-    each of them.  The block-scaled formats apply to ``gemm_inputs`` and
-    ``phase_gradient`` only, blocked along the axis each product sums over:
-    the generators and the reference samples.
+    the backward computations in fp32.  ``phase_gradient`` rounds the
+    gradient with respect to the phases where it enters the backward
+    contraction, which sums in ``backward_accumulate``, following
+    ``accumulation``; both round within the forward contraction's dtype.
+    Under the uniform variant they add to the variant's own roundings (an
+    unset ``backward_accumulate`` sums as the forward contraction does);
+    under the split variant only the set knobs round, so it isolates each.
 
-    Below fp32, ``gemm_accumulate`` follows ``accumulation``: ``"blocked"``,
-    the default, keeps a genuine low-precision accumulator (blocks of 32 and a
-    rounded running sum), a pessimistic bound; ``"hardware"`` accumulates in
-    fp32 and rounds the contraction's output to the format, as tensor cores
-    do.
+    Below fp32, ``accumulation="blocked"`` (the default) emulates a genuine
+    low-precision accumulator, blocks of 32 and a rounded running sum, a
+    pessimistic bound; ``"hardware"`` accumulates in fp32 and rounds the
+    contraction's output to the format, as tensor cores do.
 
-    ``rounding="stochastic"`` rounds every value below fp32 up or down at
-    random, with probability set by its distance to each neighbour, so the
-    rounding is unbiased; the uniform variant's cotangents too, with
-    independent bits.  A tuple of field names, such as
-    ``rounding=("gemm_inputs", "phase_gradient")``, rounds only those
-    operations stochastically and the rest to nearest.  Block scales and the
-    ``"blocked"`` accumulator still round to nearest.  The bits come from the
-    key of each loss evaluation.
-
-    ``scaling`` sets the per-tensor scale of the formats below 16 bits:
-    ``"amax"`` maps each tensor's largest magnitude to the format's largest
-    value, and ``"pow2"`` rounds that scale down to a power of two, so the grid
-    of normal values does not move with the tensor's largest magnitude.
+    ``rounding="stochastic"`` rounds every value below fp32 up or down with
+    probability set by its distance to each neighbour, so it is unbiased; a
+    tuple of field names, such as ``("gemm_inputs", "phase_gradient")``,
+    rounds only those stochastically.  Block scales and the blocked
+    accumulator still round to nearest, and the bits come from the key of
+    each loss evaluation.  ``scaling`` sets the per-tensor scale of the
+    formats below 16 bits: ``"amax"`` maps the largest magnitude to the
+    format's largest value, and ``"pow2"`` rounds that scale down to a power
+    of two, so the grid does not move with the largest magnitude.
 
     ``arithmetic="native"`` computes in the formats' hardware types instead of
-    emulating them, with the same formats and the same rounded values.  Each
-    rounding is XLA's cast to the format's type, and the forward and backward
-    phase contractions multiply in the type of ``gemm_inputs`` and
-    ``phase_gradient`` and accumulate in fp32 (float64 when
-    ``gemm_accumulate`` is fp64).  The formats below 16 bits keep the
-    current-maximum scaling of each tensor; delayed scaling is not
-    implemented.  Block formats multiply through ``jax.nn.scaled_matmul``;
-    without it (before Blackwell), an NVFP4 ``phase_gradient`` multiplies its
-    values without the per-tensor scale, exact in bf16, in a bf16 product
-    accumulated in fp32, and then divides by the tensor scale, the same
-    arithmetic as ``scaled_matmul``.
-    Element-wise operations compute in fp32 between roundings, as in
-    emulation, so the variants keep their meaning.  A format without a fast
-    product on the device (fp6, plain fp4 and mxfp6 on any device, tf32 off
-    NVIDIA GPUs), rounds as in emulation and multiplies in fp32, with
-    a warning: exact, but not faster.  Native arithmetic refuses stochastic
-    rounding and the ``"blocked"`` accumulator below fp32, neither of which
-    XLA provides.
+    emulating them, with the same rounded values: each rounding is XLA's cast,
+    and the two phase contractions multiply in the types of ``gemm_inputs``
+    and ``phase_gradient``, accumulating in fp32 (float64 when
+    ``gemm_accumulate`` is fp64).  Block formats multiply through
+    ``jax.nn.scaled_matmul``, or before Blackwell, for an NVFP4
+    ``phase_gradient``, in an exact bf16 product with the same arithmetic.  A
+    format without a fast product on the device rounds as in emulation and
+    multiplies in fp32, with a warning.  Native arithmetic refuses stochastic
+    rounding and the blocked accumulator below fp32.
     """
 
     gemm_inputs: str = "fp64"
