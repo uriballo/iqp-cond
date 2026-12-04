@@ -51,7 +51,7 @@ class TrainingConfig:
     n_reference_samples: int | None = None
     validation_n_observables: int = 512
     validation_n_reference_samples: int = 1_000
-    precision: str | Precision = "fp64"
+    precision: str | Precision = "fp32"
     initial_loss_scale: float = 2.0**15
     sample_chunk: int | None = None
     observable_chunk: int | None = None

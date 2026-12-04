@@ -205,6 +205,7 @@ def test_cached_cells_average_to_the_condition_objective(model, targets) -> None
                 bank=current_bank,
                 n_samples=32,
                 shared_samples=True,
+                precision="fp64",
             ).loss
 
         condition_bank = OperatorBank(

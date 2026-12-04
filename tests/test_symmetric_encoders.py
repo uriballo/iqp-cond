@@ -292,7 +292,9 @@ def test_spin_symmetric_expectations_match_iqpopt_on_its_2d_ising_model() -> Non
 
     def library(params):
         values = [
-            estimate_pauli_z(params, generators, encoder, masks, samples=chunk).values
+            estimate_pauli_z(
+                params, generators, encoder, masks, samples=chunk, precision="fp64"
+            ).values
             for chunk in jnp.split(even, 8)
         ]
         return jnp.mean(jnp.stack(values), axis=0)[0]

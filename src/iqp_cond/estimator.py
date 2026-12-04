@@ -222,7 +222,7 @@ def estimate_pauli_z(
     key: jax.Array | None = None,
     samples: jnp.ndarray | None = None,
     n_samples: int | None = None,
-    precision: str | Precision = "fp64",
+    precision: str | Precision = "fp32",
     return_samples: bool = False,
 ) -> ExpectationEstimate:
     """Estimate Pauli-Z expectations for one or more conditions."""

@@ -36,7 +36,7 @@ Optimization and Monte Carlo settings, a frozen dataclass validated on construct
 | `n_reference_samples` | `None` | reference samples of an update; `None` uses the guideline per cell |
 | `validation_n_observables` | `512` | observables per entry of the validation MMD |
 | `validation_n_reference_samples` | `1000` | reference samples per entry of the validation MMD |
-| `precision` | `"fp64"` | a [`Precision`](precision.md) or a preset name |
+| `precision` | `"fp32"` | a [`Precision`](precision.md) or a preset name |
 | `initial_loss_scale` | `2**15` | starting loss scale under fp16 |
 | `sample_chunk` | `None` | reference samples per block |
 | `observable_chunk` | `None` | observables per block |

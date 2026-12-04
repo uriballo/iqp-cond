@@ -259,7 +259,7 @@ def _mmd_from_entries(
     encoders: Encoder,
     entries: tuple[_Entries, ...],
     *,
-    precision: str | Precision = "fp64",
+    precision: str | Precision = "fp32",
     sample_chunk: int | None = None,
     observable_chunk: int | None = None,
     rounding_key: jax.Array | None = None,
@@ -404,7 +404,7 @@ def prepare_mmd(
     n_observables: int | None = None,
     n_samples: int,
     shared_samples: bool = False,
-    precision: str | Precision = "fp64",
+    precision: str | Precision = "fp32",
     sample_chunk: int | None = None,
     observable_chunk: int | None = None,
 ) -> PreparedMMD:
@@ -491,7 +491,7 @@ def mmd(
     n_observables: int | None = None,
     n_samples: int,
     shared_samples: bool = False,
-    precision: str | Precision = "fp64",
+    precision: str | Precision = "fp32",
     sample_chunk: int | None = None,
     observable_chunk: int | None = None,
 ) -> ConditionalMMDResult:

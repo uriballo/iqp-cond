@@ -2,6 +2,7 @@
 
 ## 0.12.0
 
+- Changed default: `precision` is `"fp32"` in `estimate_pauli_z`, `mmd`, `prepare_mmd`, the model methods and `TrainingConfig`, instead of `"fp64"`. Parameters, the optimizer state and target moments stay float64. Pass `precision="fp64"` for the earlier results bit for bit.
 - `TrainingResult` records each update's cell: `train_conditions`, `train_bandwidths` and `train_batches`.
 - `quantize` and `accumulate`, the format emulation, are exported from `iqp_cond`.
 - Faster chunked steps, with the same outputs bit for bit: concrete generators of weight at most 8 build their parities by gathering their qubits instead of a matrix product, the loss builds the flip parities once per block of observables, and the chunks' checkpoints keep the phases, so the phase contraction runs once per step instead of three times (memory grows by the phases, samples times observables).

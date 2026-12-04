@@ -8,7 +8,7 @@ For a Fourier mask `a` the estimator averages `Re[R_c(z, a) exp(i Delta_a f_thet
 
 The phase difference is a contraction. With `chi_j(z) = 1 - 2 (g_j . z mod 2)` the sample characters and `F[j, a] = g_j . a mod 2` the flip parities (which generators each mask flips), `Delta_a f_theta(z) = sum_j chi_j(z) (-2 F[j, a] theta_j)`. The characters and flips are exact; the contraction rounds its inputs and accumulates in the formats of the `gemm_inputs` and `gemm_accumulate` [precision fields](precision.md), and the phases are stored in the `phases` format. The per-sample value is `Re R cos(Delta f) - Im R sin(Delta f)`, which skips the complex exponential and, for real ratios, the sine and the imaginary part. [GPU and performance notes](gpu-performance.md) describes how the characters and flips are built.
 
-## `estimate_pauli_z(params, generators, encoders, masks, *, key=None, samples=None, n_samples=None, precision="fp64", return_samples=False)`
+## `estimate_pauli_z(params, generators, encoders, masks, *, key=None, samples=None, n_samples=None, precision="fp32", return_samples=False)`
 
 Estimates Pauli-Z expectations for one or more conditions and returns an `ExpectationEstimate`.
 
