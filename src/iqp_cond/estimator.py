@@ -74,7 +74,7 @@ def _generator_supports(generators: jnp.ndarray) -> jnp.ndarray | None:
     rows, columns = np.nonzero(np.asarray(generators))
     counts = np.bincount(rows, minlength=generators.shape[0])
     width = int(counts.max(initial=0))
-    if width > _GATHER_MAX_WEIGHT:
+    if not 0 < width <= _GATHER_MAX_WEIGHT:
         return None
     supports = np.full((generators.shape[0], width), generators.shape[1], np.int32)
     supports[rows, np.arange(len(rows)) - (np.cumsum(counts) - counts)[rows]] = columns
@@ -103,7 +103,11 @@ def _sample_characters(
     spins = jnp.pad(
         1.0 - 2.0 * samples.astype(dtype), ((0, 0), (0, 1)), constant_values=1
     )
-    return _row_major(jnp.prod(spins[:, supports], axis=-1))
+    # One gather per support column keeps every gather's writes contiguous.
+    characters = spins[:, supports[:, 0]]
+    for column in supports.T[1:]:
+        characters = characters * spins[:, column]
+    return _row_major(characters)
 
 
 def _flip_parities(
@@ -117,7 +121,10 @@ def _flip_parities(
         return jnp.mod(generators.astype(dtype) @ masks.astype(dtype).T, 2.0)
     # uint8 flips, generator-major, so the backward product needs no transpose.
     padded = _row_major(jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1))).T)
-    return _row_major(jnp.sum(padded[supports], axis=1, dtype=jnp.uint8) & 1)
+    flips = padded[supports[:, 0]]
+    for column in supports.T[1:]:
+        flips = flips ^ padded[column]
+    return _row_major(flips)
 
 
 def _phase_differences(

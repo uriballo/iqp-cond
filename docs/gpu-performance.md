@@ -8,7 +8,8 @@ The phase contraction needs two parity tables per block: the sample characters `
 
 - Generators of weight at most 8 build them by gathering their support's columns, reading that many entries per (row, generator) where a matrix product reads all `n`; above weight 8 the product is the cheaper pass and is used instead. The supports are padded with an index past the last qubit, whose spin is 1 (for the characters) or whose flip bit is 0 (for the flips).
 - Gathered, each character is the product of its support's spins `1 - 2 z`. The matrix product instead sums parities in the contraction's dtype. Both are exact, so the two paths agree bit for bit.
-- Gathered flips come as uint8 zeros and ones, a quarter of float32's memory traffic. The matrix product gives them in the contraction's dtype.
+- Gathered flips come as uint8 zeros and ones, a quarter of float32's memory traffic, XORed across the support. The matrix product gives them in the contraction's dtype.
+- Each support column is gathered on its own and multiplied (or XORed) into the table, so every gather writes a contiguous `(rows, generators)` table. One gather of all columns writes `(rows, generators, width)` and reduces its last axis, strided; on the CPU the per-column gathers made a step 1.4 to 1.9 times faster at 16 qubits and 1.36 times at 200.
 - The flips are generator-major, `(generators, masks)`, so the gradient with respect to the weighted flips, which the backward product writes as `(generators, masks)`, reaches the parameters without a transpose.
 - The flips depend on the masks only, so the loss builds them once per block of observables rather than once per block of samples.
 - The supports are known only for concrete generators. Traced generators fall back to the matrix product; the estimator and `prepare_mmd` read the supports from the generators as given, before the conversion that stages them under a trace.
