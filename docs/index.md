@@ -14,7 +14,15 @@ uv sync
 
 This installs the checkout in editable mode. Use `uv run` to run Python, notebooks, and development commands in the project environment. The tests run with `uv run python -m pytest -q`.
 
-Importing `iqp_cond` turns on JAX float64 (`jax.config.update("jax_enable_x64", True)`). The encoders, the parameters and the default `"fp64"` path depend on it, so import the package before creating JAX arrays and keep float64 enabled. Importing the package does not import PennyLane; the modules that need it (`iqp_cond.simulation`, `iqp_cond.verification`, the encoders' `preparation`) import it on first use, and `iqp_cond.EncoderCheck` and `iqp_cond.check_encoder` resolve lazily for the same reason.
+Importing `iqp_cond` turns on JAX float64 (`jax.config.update("jax_enable_x64", True)`). The encoders, the parameters, the optimizer state and the `"fp64"` precision depend on it, so import the package before creating JAX arrays and keep float64 enabled. Importing the package does not import PennyLane; the modules that need it (`iqp_cond.simulation`, `iqp_cond.verification`, the encoders' `preparation`) import it on first use, and `iqp_cond.EncoderCheck` and `iqp_cond.check_encoder` resolve lazily for the same reason.
+
+The package leaves JAX's persistent compilation cache alone. To let a later process reuse the compiled steps, turn it on before the first compilation:
+
+```python
+jax.config.update("jax_compilation_cache_dir", "/path/to/cache")
+```
+
+It saves compile time across processes, not time per step. JAX keeps only compilations of at least one second by default.
 
 ## Quick start
 
@@ -69,7 +77,7 @@ The notebooks in [`examples/`](../examples) are complete runnable examples:
 
 ## API map
 
-- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `Encoder`, `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder` and `EncoderCheck`, `guideline` and `gram_constants`, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, and the format emulation `quantize` and `accumulate`.
+- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `Encoder`, `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder` and `EncoderCheck`, `guideline` and `gram_constants`, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, plus the format emulation `quantize` and `accumulate`.
 - `iqp_cond.encoders`: the `Encoder` and `ExactEncoder` protocols, every built-in encoder, and `layered_amplitudes`. One module per family, `product` and `symmetric`, plus `base` with the contract and the condition helpers.
 - `iqp_cond.model`: `Ansatz`, `ConditionalModel`, `ancilla_support`, `pad_visible_masks`.
 - `iqp_cond.estimator`, `iqp_cond.loss`, `iqp_cond.operators`, `iqp_cond.training`, `iqp_cond.guidelines`, `iqp_cond.initialization`: the numerical building blocks.

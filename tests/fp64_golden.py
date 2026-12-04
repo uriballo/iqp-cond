@@ -46,7 +46,12 @@ def outputs() -> dict[str, np.ndarray]:
     model, params = data["model"], jnp.asarray(data["params"])
     generators = model.ansatz.generators
     estimate = estimate_pauli_z(
-        params, generators, model.encoder, data["masks"], samples=data["samples"]
+        params,
+        generators,
+        model.encoder,
+        data["masks"],
+        samples=data["samples"],
+        precision="fp64",
     )
 
     def loss(current):
@@ -59,6 +64,7 @@ def outputs() -> dict[str, np.ndarray]:
             sigmas=(1.0, 2.0),
             n_observables=16,
             n_samples=64,
+            precision="fp64",
         ).loss
 
     value, gradient = jax.value_and_grad(loss)(params)
@@ -83,6 +89,7 @@ def outputs() -> dict[str, np.ndarray]:
                 validation_n_observables=16,
                 validation_n_reference_samples=32,
                 mask_refresh=refresh,
+                precision="fp64",
             ),
         )
         out[f"train_{refresh}_final_params"] = result.final_params

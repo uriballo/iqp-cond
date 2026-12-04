@@ -35,6 +35,7 @@ def test_moment_targets_drop_only_the_finite_sample_correction(data):
                 target_source,
                 jax.random.key(3),
                 n_samples=64,
+                precision="fp64",
                 **options,
             ).loss
         )
@@ -115,7 +116,7 @@ def test_model_mmd_and_jit_accept_numpy_moments(data):
             precision=precision,
         ).loss
 
-    via_model = model.mmd(data["params"], targets, key, n_samples=16)
+    via_model = model.mmd(data["params"], targets, key, n_samples=16, precision="fp64")
     np.testing.assert_array_equal(via_model.loss, loss(data["params"]))
     reduced = jax.jit(lambda p: loss(p, ciqp.precision(statistics="bf16")))
     assert np.isfinite(float(reduced(data["params"])))

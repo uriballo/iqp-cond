@@ -143,7 +143,7 @@ class ConditionalModel:
         key: jax.Array | None = None,
         samples: jnp.ndarray | None = None,
         n_samples: int | None = None,
-        precision: str | Precision = "fp64",
+        precision: str | Precision = "fp32",
         return_samples: bool = False,
     ) -> ExpectationEstimate:
         """Estimate visible Pauli-Z moments for every condition and mask."""
@@ -170,7 +170,7 @@ class ConditionalModel:
         n_observables: int | None = None,
         n_samples: int,
         shared_samples: bool = False,
-        precision: str | Precision = "fp64",
+        precision: str | Precision = "fp32",
         sample_chunk: int | None = None,
         observable_chunk: int | None = None,
     ) -> ConditionalMMDResult:

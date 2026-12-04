@@ -8,7 +8,8 @@ The phase contraction needs two parity tables per block: the sample characters `
 
 - Generators of weight at most 8 build them by gathering their support's columns, reading that many entries per (row, generator) where a matrix product reads all `n`; above weight 8 the product is the cheaper pass and is used instead. The supports are padded with an index past the last qubit, whose spin is 1 (for the characters) or whose flip bit is 0 (for the flips).
 - Gathered, each character is the product of its support's spins `1 - 2 z`. The matrix product instead sums parities in the contraction's dtype. Both are exact, so the two paths agree bit for bit.
-- Gathered flips come as uint8 zeros and ones, a quarter of float32's memory traffic. The matrix product gives them in the contraction's dtype.
+- Gathered flips come as uint8 zeros and ones, a quarter of float32's memory traffic, XORed across the support. The matrix product gives them in the contraction's dtype.
+- Each support column is gathered on its own and multiplied (or XORed) into the table, so every gather writes a contiguous `(rows, generators)` table. One gather of all columns writes `(rows, generators, width)` and reduces its last axis, strided; on the CPU the per-column gathers made a step 1.4 to 1.9 times faster at 16 qubits and 1.36 times at 200.
 - The flips are generator-major, `(generators, masks)`, so the gradient with respect to the weighted flips, which the backward product writes as `(generators, masks)`, reaches the parameters without a transpose.
 - The flips depend on the masks only, so the loss builds them once per block of observables rather than once per block of samples.
 - The supports are known only for concrete generators. Traced generators fall back to the matrix product; the estimator and `prepare_mmd` read the supports from the generators as given, before the conversion that stages them under a trace.
@@ -24,6 +25,8 @@ Chunked evaluation runs every block in one `lax.scan`, with the block function c
 ## Chunking and memory
 
 Training forms intermediates over samples, observables and generators: the `(samples, generators)` characters, the `(generators, observables)` flips and the `(samples, observables)` phases and per-sample values, plus the target parities, `(targets, observables)`. `sample_chunk` streams the reference samples and accumulates the per-mask moments; `observable_chunk` evaluates the observables in blocks and sums their weighted terms, and also computes the target moments that many observables at a time. With both set, each block of observables streams its samples. Chunks are off by default: they are faster at large sample budgets and slightly slower at small ones. They change rounding only (see [Precision](precision.md#chunks-and-rounding)). Lowering `n_reference_samples` also bounds memory.
+
+On one NVIDIA L40S (48 GB) with the mixed-precision Batch 2 recipe, sample chunks near 4096 with observable chunks of 4096, or none, were the fastest at 805 and 1000 qubits. At scale-free (1000 qubits, 20 000 samples, 19 910 observables in the widest bandwidth) a step took 7.11 s at 2048 x 1024 (sample x observable chunks), 5.48 s at 4096 x 2048 and 5.11 s at 4096 x 4096, with peaks of 15.5 and 23.2 GiB for the last two. At genomic (805 qubits, 3338 samples, 3335 observables) 4096 x 2048 took 0.177 s and unchunked observables 0.166 s at 12.3 GiB. Larger sample chunks were slower: 8192 x 2048 took 6.13 s at scale-free, and 8192 x 4096 ran out of memory.
 
 The target parities use a bf16 product accumulated in float32, exact for binary inputs, which runs on the tensor cores on GPUs, where float64 is slow. On the L40S this took about 5% off a Batch 2 step (D-Wave and scale-free sizes) with the same moments bit for bit.
 

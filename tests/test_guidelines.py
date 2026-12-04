@@ -142,6 +142,7 @@ def test_each_update_uses_its_cells_reference_samples_and_observables() -> None:
         learning_rate=1e-12,
         final_learning_rate=1e-12,
         sigmas=(1.0, 2.5),
+        precision="fp64",
     )
     model = angle_model(n_qubits)
     params = np.linspace(-0.2, 0.2, model.ansatz.n_parameters)
@@ -164,6 +165,7 @@ def test_each_update_uses_its_cells_reference_samples_and_observables() -> None:
             n_observables=int(observables[condition, bandwidth]),
             n_samples=int(reference_samples[condition, bandwidth]),
             shared_samples=True,
+            precision="fp64",
         ).loss
         assert result.train_losses[step] == pytest.approx(float(expected), rel=1e-9)
     assert len(set(zip(conditions, bandwidths, strict=True))) == 4

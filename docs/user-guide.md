@@ -20,7 +20,7 @@ The main shapes are:
 | Sampled model outputs | `(conditions, samples, visible qubits)` |
 | Exact model probabilities | `(conditions, 2**visible qubits)` |
 
-Import `iqp_cond` before creating JAX arrays: package import enables JAX float64, which the estimator, loss, and trainer assume.
+Import `iqp_cond` before creating JAX arrays: package import enables JAX float64, which keeps the parameters, the optimizer state and the targets in float64. A step's arithmetic defaults to fp32. Pass `precision="fp64"` for full double precision.
 
 ## Build an encoder and model
 
@@ -78,7 +78,7 @@ An encoder is any JAX pytree that implements the `Encoder` protocol: `sample`, `
 
 ## Precision, memory, and common limits
 
-The estimator, the loss and the trainer run in float64 by default. A `Precision`, set with `TrainingConfig(precision=...)` or the `precision=` argument of `estimate_pauli_z`, `mmd` and the model methods, sets the number format of each operation of a training step, emulated or in the hardware types. See [Precision and number formats](precision.md) and, for GPUs, [GPU and performance notes](gpu-performance.md).
+The estimator, the loss and the trainer run in float32 by default, with float64 parameters and optimizer state; `precision="fp64"` runs them in float64. A `Precision`, set with `TrainingConfig(precision=...)` or the `precision=` argument of `estimate_pauli_z`, `mmd` and the model methods, sets the number format of each operation of a training step, emulated or in the hardware types. See [Precision and number formats](precision.md) and, for GPUs, [GPU and performance notes](gpu-performance.md).
 
 Exact probabilities and `check_encoder` allocate statevector-scale memory, which grows exponentially with the total model qubit count. Use shot-based sampling for larger registers. Training memory grows with the reference samples times the observables; `sample_chunk` and `observable_chunk` bound it ([GPU and performance notes](gpu-performance.md#chunking-and-memory)).
 

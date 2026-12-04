@@ -327,6 +327,7 @@ def test_chunks_match_the_monolithic_objective_and_gradient(
             n_observables=30,
             n_samples=512,
             shared_samples=shared,
+            precision="fp64",
             sample_chunk=sample_chunk,
             observable_chunk=observable_chunk,
         )
@@ -438,6 +439,7 @@ def test_parameter_gradient_matches_finite_differences() -> None:
             bank=bank,
             n_samples=256,
             shared_samples=True,
+            precision="fp64",
         ).loss
 
     gradient = np.asarray(jax.grad(loss)(params))
@@ -452,7 +454,7 @@ def test_parameter_gradient_matches_finite_differences() -> None:
 
 
 @pytest.mark.parametrize(
-    ("axes", "precision"), [("Y", {}), ("YZ", {"precision": "fp32"})]
+    ("axes", "precision"), [("Y", {"precision": "fp64"}), ("YZ", {"precision": "fp32"})]
 )
 def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
     """Entries drawn once reproduce the fresh-mask MMD at any parameters."""

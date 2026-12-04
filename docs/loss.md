@@ -8,7 +8,7 @@ The kernel `k(x, y) = exp(-d_H(x, y) / (2 sigma^2))` has a product character exp
 
 ## `mmd`
 
-`mmd(params, generators, encoders, targets, key, *, bank=None, sigmas=None, n_observables=None, n_samples, shared_samples=False, precision="fp64", sample_chunk=None, observable_chunk=None)` estimates the condition-balanced multiscale squared MMD and returns a `ConditionalMMDResult`. It is `prepare_mmd(...)(params)`.
+`mmd(params, generators, encoders, targets, key, *, bank=None, sigmas=None, n_observables=None, n_samples, shared_samples=False, precision="fp32", sample_chunk=None, observable_chunk=None)` estimates the condition-balanced multiscale squared MMD and returns a `ConditionalMMDResult`. It is `prepare_mmd(...)(params)`.
 
 - `params`, `generators`: as for [`estimate_pauli_z`](estimator.md).
 - `encoders`: an [`Encoder`](encoders.md) that is a JAX pytree whose array leaves share a leading condition axis; the conditions are vectorized. Its condition count must match the targets, and it must act on at least the targets' visible width.
@@ -22,7 +22,7 @@ The kernel `k(x, y) = exp(-d_H(x, y) / (2 sigma^2))` has a product character exp
 
 ## `prepare_mmd` and `PreparedMMD`
 
-`prepare_mmd(generators, encoders, targets, key, *, bank=None, sigmas=None, n_observables=None, n_samples, shared_samples=False, precision="fp64", sample_chunk=None, observable_chunk=None)` draws the parameter-independent MMD inputs once (observables, reference samples and target moments) and returns a reusable `PreparedMMD`. It takes the same arguments as `mmd`, which it validates.
+`prepare_mmd(generators, encoders, targets, key, *, bank=None, sigmas=None, n_observables=None, n_samples, shared_samples=False, precision="fp32", sample_chunk=None, observable_chunk=None)` draws the parameter-independent MMD inputs once (observables, reference samples and target moments) and returns a reusable `PreparedMMD`. It takes the same arguments as `mmd`, which it validates.
 
 `PreparedMMD` is a fixed-randomness objective, registered as a JAX pytree, so it is safe to pass through `jax.jit` or `jax.grad`. Calling it as `prepared(params, *, precision=None, rounding_key=<unset>)` evaluates the stored draws at `params`; only the phases depend on them. The optional `precision` and `rounding_key` overrides let callers compare precisions or rounding draws on identical samples and observables; by default the rounding key is the `key` given to `prepare_mmd`. Its fields (`generators`, `supports`, `encoders`, `entries`, `precision`, `sample_chunk`, `observable_chunk`, `rounding_key`) are internal; `supports` holds the gathered generator supports described in [GPU and performance notes](gpu-performance.md#gathered-parities).
 
