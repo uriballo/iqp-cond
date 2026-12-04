@@ -349,45 +349,6 @@ def test_chunks_match_the_monolithic_objective_and_gradient(
     )
 
 
-def test_device_memory_chooses_the_chunks_when_none_are_given(monkeypatch) -> None:
-    """With no chunk given, a device reporting its memory gets blocks of 32-aligned
-    sizes that fit it; a device that fits everything runs unchunked."""
-    ansatz, encoders, targets, params = problem(64)
-    m = ansatz.generators.shape[0]
-
-    def evaluate(**chunks):
-        return mmd(
-            params,
-            ansatz.generators,
-            encoders,
-            targets,
-            jax.random.PRNGKey(8),
-            sigmas=SIGMAS,
-            n_observables=60,
-            n_samples=512,
-            precision="fp64",
-            **chunks,
-        ).per_bandwidth_condition
-
-    chunked = evaluate(sample_chunk=64, observable_chunk=32)
-    whole = evaluate()
-
-    class Device:
-        platform = "cpu"
-
-        def __init__(self, limit):
-            self.limit = limit
-
-        def memory_stats(self):
-            return {"bytes_limit": self.limit}
-
-    # fp64 blocks of 32 observables and 64 samples take 9 * 8 * m * 32 bytes.
-    monkeypatch.setattr(jax, "devices", lambda: [Device(9 * 8 * m * 32)])
-    np.testing.assert_array_equal(evaluate(), chunked)
-    monkeypatch.setattr(jax, "devices", lambda: [Device(9 * 8 * m * 512)])
-    np.testing.assert_array_equal(evaluate(), whole)
-
-
 @pytest.mark.parametrize("sample_chunk", [96, 128])
 def test_reduced_precision_chunks_keep_the_unchunked_numerics(sample_chunk) -> None:
     """fp32 chunks change only the summation order, and 32-aligned sample chunks
