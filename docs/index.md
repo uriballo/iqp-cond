@@ -14,7 +14,15 @@ uv sync
 
 This installs the checkout in editable mode. Use `uv run` to run Python, notebooks, and development commands in the project environment. The tests run with `uv run python -m pytest -q`.
 
-Importing `iqp_cond` turns on JAX float64 (`jax.config.update("jax_enable_x64", True)`). The encoders, the parameters, the optimizer state and the `"fp64"` precision depend on it, so import the package before creating JAX arrays and keep float64 enabled. Importing it also turns on JAX's persistent compilation cache in `$XDG_CACHE_HOME/iqp_cond` (`~/.cache/iqp_cond` by default) for every compilation, however short, unless a cache directory is already configured (`JAX_COMPILATION_CACHE_DIR` or `jax_compilation_cache_dir`), so a later process skips compiling the steps it has compiled before. Importing the package does not import PennyLane; the modules that need it (`iqp_cond.simulation`, `iqp_cond.verification`, the encoders' `preparation`) import it on first use, and `iqp_cond.EncoderCheck` and `iqp_cond.check_encoder` resolve lazily for the same reason.
+Importing `iqp_cond` turns on JAX float64 (`jax.config.update("jax_enable_x64", True)`). The encoders, the parameters, the optimizer state and the `"fp64"` precision depend on it, so import the package before creating JAX arrays and keep float64 enabled. Importing the package does not import PennyLane; the modules that need it (`iqp_cond.simulation`, `iqp_cond.verification`, the encoders' `preparation`) import it on first use, and `iqp_cond.EncoderCheck` and `iqp_cond.check_encoder` resolve lazily for the same reason.
+
+The package leaves JAX's persistent compilation cache alone. To let a later process reuse the compiled steps, turn it on before the first compilation:
+
+```python
+jax.config.update("jax_compilation_cache_dir", "/path/to/cache")
+```
+
+With JAX's default thresholds it keeps only compilations of at least one second, which small training steps undercut. `jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)` keeps every compilation, and the directory then grows without bound. The test suite caches every compilation in `.pytest_cache/jax`, which makes a warm run about 3.5 times faster.
 
 ## Quick start
 
