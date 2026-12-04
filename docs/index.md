@@ -22,7 +22,7 @@ The package leaves JAX's persistent compilation cache alone. To let a later proc
 jax.config.update("jax_compilation_cache_dir", "/path/to/cache")
 ```
 
-With JAX's default thresholds it keeps only compilations of at least one second, which small training steps undercut. `jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)` keeps every compilation, and the directory then grows without bound. The test suite caches every compilation in `.pytest_cache/jax`, which makes a warm run about 3.5 times faster.
+It saves compile time across processes, not time per step. JAX keeps only compilations of at least one second by default.
 
 ## Quick start
 
