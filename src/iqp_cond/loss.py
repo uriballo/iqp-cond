@@ -235,6 +235,23 @@ def _chunked_sum(f, params: jnp.ndarray, xs, chunk: int | None):
     return total
 
 
+def _auto_chunks(
+    n_samples: int, n_masks: int, n_generators: int, precision: str | Precision
+) -> tuple[int | None, int | None]:
+    limit = (jax.devices()[0].memory_stats() or {}).get("bytes_limit")
+    resolved = resolve_precision(precision)
+    if limit is None or resolved.rounding != "nearest":
+        return None, None
+    itemsize = 8 if resolved.gemm_accumulate == "fp64" else 4
+    # A block takes about 1.5 itemsizes per (row, generator); 2R + R rows fill half.
+    observables = max(limit // (9 * itemsize * n_generators) // 32 * 32, 32)
+    samples = 2 * observables
+    return (
+        None if samples >= n_samples else samples,
+        None if observables >= n_masks else observables,
+    )
+
+
 def _mmd_from_entries(
     params: jnp.ndarray,
     generators: jnp.ndarray,
@@ -254,6 +271,11 @@ def _mmd_from_entries(
 
     def condition_value(encoder: Encoder, entry: _Entries) -> jnp.ndarray:
         n_samples = entry.samples.shape[1]
+        samples_chunk, masks_chunk = sample_chunk, observable_chunk
+        if sample_chunk is None and observable_chunk is None:
+            samples_chunk, masks_chunk = _auto_chunks(
+                n_samples, entry.masks.shape[0], generators.shape[0], precision
+            )
 
         def block_value(params, block, valid):
             masks, weights, target_means, target_squares = block
@@ -277,7 +299,7 @@ def _mmd_from_entries(
                 )
 
             sums, square_sums = _chunked_sum(
-                sample_sums, params, entry.samples[0], sample_chunk
+                sample_sums, params, entry.samples[0], samples_chunk
             )
             model_squares = arithmetic.round(
                 (sums**2 - square_sums) / (n_samples * (n_samples - 1)), "statistics"
@@ -296,7 +318,7 @@ def _mmd_from_entries(
             block_value,
             params,
             (entry.masks, entry.weights, entry.target_means, entry.target_squares),
-            observable_chunk,
+            masks_chunk,
         )
 
     per_bandwidth_condition = jnp.stack(
