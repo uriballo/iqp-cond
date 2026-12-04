@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 
-from ._precision import Precision, _Arithmetic, _fast_bf16, resolve_precision
+from ._precision import Precision, _Arithmetic, resolve_precision
 from .encoders import Encoder
 from .encoders.base import check_condition_pytree, condition_rows
 from .estimator import (
@@ -55,12 +55,11 @@ def target_moments(
     masks: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Return the target mean character and its unbiased squared mean."""
-    # Binary products summed in fp32 are exact below 2^24; bf16 runs on tensor cores.
-    dtype = jnp.bfloat16 if _fast_bf16() else jnp.float32
+    # Binary bf16 products summed in fp32 are exact below 2^24 and use tensor cores.
     dots = jnp.einsum(
         "btn,rn->btr",
-        jnp.asarray(targets, dtype),
-        jnp.asarray(masks, dtype),
+        jnp.asarray(targets, jnp.bfloat16),
+        jnp.asarray(masks, jnp.bfloat16),
         preferred_element_type=jnp.float32,
     )
     target_characters = 1.0 - 2.0 * jnp.mod(dots, 2.0).astype(jnp.float64)
