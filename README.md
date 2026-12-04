@@ -60,7 +60,7 @@ The submodules `estimator`, `loss`, `operators`, `initialization`, `exact`, `sim
 
 ## Performance
 
-The default is plain float64. A `Precision` sets the format of each operation, from fp32 and bf16 down to fp8, fp6, fp4 and the block-scaled mxfp and nvfp4 formats, either emulated in software, bit for bit on any machine, or computed natively in the GPU's hardware types. On one NVIDIA L40S native steps ran 1.4 to 2.7 times faster than emulated ones from 64 to 256 qubits, and fp8 E4M3 ran 59 times faster than fp64 at 256 qubits. `sample_chunk` and `observable_chunk` stream the reference samples and the observables in blocks to bound memory, and each training interval runs as one compiled scan. See [precision](docs/precision.md) and [GPU and performance notes](docs/gpu-performance.md).
+The default is fp32 arithmetic with float64 parameters, optimizer state and targets, and `precision="fp64"` gives plain float64. A `Precision` sets the format of each operation, from fp32 and bf16 down to fp8, fp6, fp4 and the block-scaled mxfp and nvfp4 formats, either emulated in software, bit for bit on any machine, or computed natively in the GPU's hardware types. On one NVIDIA L40S native steps ran 1.4 to 2.7 times faster than emulated ones from 64 to 256 qubits, and fp8 E4M3 ran 59 times faster than fp64 at 256 qubits. `sample_chunk` and `observable_chunk` stream the reference samples and the observables in blocks to bound memory, and each training interval runs as one compiled scan. See [precision](docs/precision.md) and [GPU and performance notes](docs/gpu-performance.md).
 
 ## Documentation
 
