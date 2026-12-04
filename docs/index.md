@@ -14,7 +14,7 @@ uv sync
 
 This installs the checkout in editable mode. Use `uv run` to run Python, notebooks, and development commands in the project environment. The tests run with `uv run python -m pytest -q`.
 
-Importing `iqp_cond` turns on JAX float64 (`jax.config.update("jax_enable_x64", True)`). The encoders, the parameters and the default `"fp64"` path depend on it, so import the package before creating JAX arrays and keep float64 enabled. Importing the package does not import PennyLane; the modules that need it (`iqp_cond.simulation`, `iqp_cond.verification`, the encoders' `preparation`) import it on first use, and `iqp_cond.EncoderCheck` and `iqp_cond.check_encoder` resolve lazily for the same reason.
+Importing `iqp_cond` turns on JAX float64 (`jax.config.update("jax_enable_x64", True)`). The encoders, the parameters and the default `"fp64"` path depend on it, so import the package before creating JAX arrays and keep float64 enabled. Importing it also turns on JAX's persistent compilation cache in `$XDG_CACHE_HOME/iqp_cond` (`~/.cache/iqp_cond` by default) for every compilation, however short, unless a cache directory is already configured (`JAX_COMPILATION_CACHE_DIR` or `jax_compilation_cache_dir`), so a later process skips compiling the steps it has compiled before. Importing the package does not import PennyLane; the modules that need it (`iqp_cond.simulation`, `iqp_cond.verification`, the encoders' `preparation`) import it on first use, and `iqp_cond.EncoderCheck` and `iqp_cond.check_encoder` resolve lazily for the same reason.
 
 ## Quick start
 
