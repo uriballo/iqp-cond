@@ -20,7 +20,7 @@ The main shapes are:
 | Sampled model outputs | `(conditions, samples, visible qubits)` |
 | Exact model probabilities | `(conditions, 2**visible qubits)` |
 
-Import `iqp_cond` before creating JAX arrays: package import enables JAX float64, which the estimator, loss, and trainer assume.
+Import `iqp_cond` before creating JAX arrays: package import enables JAX float64, which keeps the parameters, the optimizer state and the targets in float64. A step's arithmetic defaults to fp32. Pass `precision="fp64"` for full double precision.
 
 ## Build an encoder and model
 
