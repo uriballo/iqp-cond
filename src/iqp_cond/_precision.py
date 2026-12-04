@@ -457,6 +457,11 @@ def _has_product(name: str) -> bool:
     return float(capability) >= _FAST_PRODUCT[name]
 
 
+def _fast_bf16() -> bool:
+    # The CPU computes bf16 products in software, slower than float32.
+    return jax.devices()[0].platform != "cpu" and _has_product("bf16")
+
+
 def _native_dot(
     characters: jnp.ndarray,
     x: jnp.ndarray,
@@ -600,8 +605,8 @@ class _Arithmetic:
     def character_dtype(self) -> jnp.dtype:
         dtype = self.dtype("gemm_accumulate")
         # The +-1 characters are exact in bf16, so no float32 copy is made.
-        native_fp32 = self._native and dtype == jnp.float32
-        return jnp.dtype(jnp.bfloat16) if native_fp32 else dtype
+        bf16 = self._native and dtype == jnp.float32 and _fast_bf16()
+        return jnp.dtype(jnp.bfloat16) if bf16 else dtype
 
     def _site_key(self, knob: str) -> jax.Array | None:
         if not self.precision.stochastic(knob):

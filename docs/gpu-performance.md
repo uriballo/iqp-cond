@@ -26,7 +26,7 @@ Chunked evaluation runs every block in one `lax.scan`, with the block function c
 
 Training forms intermediates over samples, observables and generators: the `(samples, generators)` characters, the `(generators, observables)` flips and the `(samples, observables)` phases and per-sample values, plus the target parities, `(targets, observables)`. `sample_chunk` streams the reference samples and accumulates the per-mask moments; `observable_chunk` evaluates the observables in blocks and sums their weighted terms, and also computes the target moments that many observables at a time. With both set, each block of observables streams its samples. Chunks are off by default: they are faster at large sample budgets and slightly slower at small ones. They change rounding only (see [Precision](precision.md#chunks-and-rounding)). Lowering `n_reference_samples` also bounds memory.
 
-The target parities use a bf16 product accumulated in float32, exact for binary inputs, which runs on the tensor cores on GPUs, where float64 is slow. On the L40S this took about 5% off a Batch 2 step (D-Wave and scale-free sizes) with the same moments bit for bit.
+The target parities use a bf16 product accumulated in float32, exact for binary inputs, which runs on the tensor cores on GPUs, where float64 is slow. On the L40S this took about 5% off a Batch 2 step (D-Wave and scale-free sizes) with the same moments bit for bit. Devices without a fast bf16 product, the CPU among them, multiply in float32, equally exact; the CPU computes bf16 products in software, slower than float32.
 
 Exact probabilities and `check_encoder` allocate statevector-scale memory, exponential in the total qubit count; `probabilities(..., dtype=jnp.complex64)` halves it at single-precision accuracy.
 
