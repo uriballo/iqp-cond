@@ -116,7 +116,7 @@ def _flip_parities(
         dtype = arithmetic.dtype("gemm_accumulate")
         return jnp.mod(generators.astype(dtype) @ masks.astype(dtype).T, 2.0)
     # uint8 flips, generator-major, so the backward product needs no transpose.
-    padded = jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1))).T
+    padded = _row_major(jnp.pad(masks.astype(jnp.uint8), ((0, 0), (0, 1))).T)
     return _row_major(jnp.sum(padded[supports], axis=1, dtype=jnp.uint8) & 1)
 
 
