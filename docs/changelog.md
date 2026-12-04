@@ -3,6 +3,9 @@
 ## 0.12.0
 
 - Changed default: `precision` is `"fp32"` in `estimate_pauli_z`, `mmd`, `prepare_mmd`, the model methods and `TrainingConfig`, instead of `"fp64"`. Parameters, the optimizer state and target moments stay float64. Pass `precision="fp64"` for the earlier results bit for bit.
+- With neither `sample_chunk` nor `observable_chunk` given, a GPU chooses both from its memory (multiples of 32, `S_c = 2 R_c`, half the device memory), so large problems no longer need hand-set chunks; the CPU and stochastic rounding stay unchunked, and given chunks are used exactly. See [chunking and memory](gpu-performance.md#chunking-and-memory).
+- Importing `iqp_cond` turns on JAX's persistent compilation cache in `~/.cache/iqp_cond` unless a cache directory is configured: a warm test suite ran 3.5 times faster, a warm 100-step `train` 1.4 to 1.7 times.
+- The gathered parities take one gather per support column, with the same outputs bit for bit: CPU steps 1.2 to 2.0 times faster (2D Ising 1.7x, D-Wave native 2.0x).
 - `TrainingResult` records each update's cell: `train_conditions`, `train_bandwidths` and `train_batches`.
 - `quantize` and `accumulate`, the format emulation, are exported from `iqp_cond`.
 - Faster chunked steps, with the same outputs bit for bit: concrete generators of weight at most 8 build their parities by gathering their qubits instead of a matrix product, the loss builds the flip parities once per block of observables, and the chunks' checkpoints keep the phases, so the phase contraction runs once per step instead of three times (memory grows by the phases, samples times observables).

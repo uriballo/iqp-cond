@@ -242,7 +242,7 @@ def _auto_chunks(
     if limit is None or resolved.rounding != "nearest":
         return None, None
     itemsize = 8 if resolved.gemm_accumulate == "fp64" else 4
-    # A block takes about 1.5 itemsizes per (row, generator); 2R + R rows fill half.
+    # A block takes ~1.5 itemsizes per (row, generator): S_c + R_c rows fill half.
     observables = max(limit // (9 * itemsize * n_generators) // 32 * 32, 32)
     samples = 2 * observables
     return (
