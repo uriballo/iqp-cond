@@ -118,7 +118,7 @@ class TrainingConfig:
 
 @dataclass(frozen=True)
 class TrainingResult:
-    """Best parameters and scalar training history."""
+    """Best parameters and training history."""
 
     seed: int
     best_params: np.ndarray
@@ -222,12 +222,14 @@ def _make_training_steps(
     ) -> jnp.ndarray:
         encoder = select_condition(encoders, condition)
 
-        def loss(targets: jnp.ndarray | TargetMoments, **mask_source) -> jnp.ndarray:
+        def loss(
+            cell_targets: jnp.ndarray | TargetMoments, **mask_source
+        ) -> jnp.ndarray:
             return mmd(
                 params,
                 model.generators,
                 encoder,
-                targets,
+                cell_targets,
                 jax.random.fold_in(random_key, step),
                 **mask_source,
                 n_samples=n_samples,
@@ -314,9 +316,14 @@ def _make_training_steps(
     ):
         def update(carry, cell):
             current_params, current_state, (scale, finite_run) = carry
+
+            def scaled(*arguments):
+                loss = setting_loss(*arguments)
+                return loss * scale, loss
+
             # Unscaled steps carry scale 1.0, which changes no bit.
-            scaled_loss, scaled_gradient = jax.value_and_grad(
-                lambda *arguments: setting_loss(*arguments) * scale
+            (scaled_loss, loss), scaled_gradient = jax.value_and_grad(
+                scaled, has_aux=True
             )(current_params, encoders, bank, targets, *cell)
             gradient = scaled_gradient / scale
             if not loss_scaled:
@@ -325,7 +332,7 @@ def _make_training_steps(
                 )
                 new_params = optax.apply_updates(current_params, updates)
                 return (new_params, new_state, (scale, finite_run)), (
-                    scaled_loss / scale,
+                    loss,
                     scale,
                     jnp.array(True),
                 )
@@ -557,5 +564,5 @@ def train(
         train_bandwidths=bandwidth_indices,
         train_batches=None
         if batch_indices is None
-        else batch_indices[np.arange(config.steps), condition_indices],
+        else batch_indices[np.arange(config.steps), condition_indices].astype(np.int32),
     )

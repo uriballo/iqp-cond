@@ -69,7 +69,7 @@ The notebooks in [`examples/`](../examples) are complete runnable examples:
 
 ## API map
 
-- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `Encoder`, `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder` and `EncoderCheck`, `guideline` and `gram_constants`, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, and the format emulation `quantize` and `accumulate`.
+- `iqp_cond`: `Ansatz`, `ConditionalModel`, the encoders `Encoder`, `AngleEncoder`, `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder` and `SpinSymmetricEncoder`, `TrainingConfig`, `train`, `check_encoder` and `EncoderCheck`, `guideline` and `gram_constants`, and the precision settings `Precision`, `precision`, `PRECISIONS` and `FORMATS`, plus the format emulation `quantize` and `accumulate`.
 - `iqp_cond.encoders`: the `Encoder` and `ExactEncoder` protocols, every built-in encoder, and `layered_amplitudes`. One module per family, `product` and `symmetric`, plus `base` with the contract and the condition helpers.
 - `iqp_cond.model`: `Ansatz`, `ConditionalModel`, `ancilla_support`, `pad_visible_masks`.
 - `iqp_cond.estimator`, `iqp_cond.loss`, `iqp_cond.operators`, `iqp_cond.training`, `iqp_cond.guidelines`, `iqp_cond.initialization`: the numerical building blocks.
