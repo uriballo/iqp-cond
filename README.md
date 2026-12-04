@@ -30,10 +30,12 @@ model = ciqp.ConditionalModel(
 rng = np.random.default_rng(0)
 rates = np.array([0.2, 0.5, 0.8])[:, None, None]
 
+
 def draw(n):
     block = rng.random((n_conditions, n, 1)) < rates
     noise = rng.random((n_conditions, n, n_qubits)) < 0.05
     return (block ^ noise).astype(int)
+
 
 config = ciqp.TrainingConfig(steps=50)
 result = ciqp.train(model, draw(256), draw(64), seed=0, config=config)
@@ -60,7 +62,20 @@ The submodules `estimator`, `loss`, `operators`, `initialization`, `exact`, `sim
 
 ## Performance
 
-The default is fp32 arithmetic with float64 parameters, optimizer state and targets, and `precision="fp64"` gives plain float64. A `Precision` sets the format of each operation, from fp32 and bf16 down to fp8, fp6, fp4 and the block-scaled mxfp and nvfp4 formats, either emulated in software, bit for bit on any machine, or computed natively in the GPU's hardware types. On one NVIDIA L40S native steps ran 1.4 to 2.7 times faster than emulated ones from 64 to 256 qubits, and fp8 E4M3 ran 59 times faster than fp64 at 256 qubits. `sample_chunk` and `observable_chunk` stream the reference samples and the observables in blocks to bound memory, and each training interval runs as one compiled scan. See [precision](docs/precision.md) and [GPU and performance notes](docs/gpu-performance.md).
+The default is fp32 arithmetic with float64 parameters, optimizer state and targets. `precision="fp64"` gives plain float64. A `Precision` sets the format of each operation, from fp32 and bf16 down to fp8, fp6, fp4 and the block-scaled mxfp and nvfp4 formats, either emulated in software, bit for bit on any machine, or computed natively in the GPU's hardware types. On one NVIDIA L40S native steps ran 1.4 to 2.7 times faster than emulated ones from 64 to 256 qubits, and fp8 E4M3 ran 59 times faster than fp64 at 256 qubits. See [precision](docs/precision.md).
+
+The table compares a training step of this version with the released v0.10.1 on one L40S, with a mixed-precision recipe, three bandwidths and the same sample chunks in both (none at 16 qubits, 4096 at 484 qubits, 1024 above).
+
+| Problem | Qubits | v0.10.1 (s/step) | v0.10.1 peak (GiB) | This version (s/step) | This version peak (GiB) |
+|---|---|---|---|---|---|
+| 2D Ising | 16 | 0.0010 | 0.32 | 0.0006 | 0.15 |
+| D-Wave | 484 | 0.318 | 5.00 | 0.078 | 2.44 |
+| Genomic | 805 | 0.957 | 12.65 | 0.302 | 5.33 |
+| Scale-free | 1000 | out of memory | | 8.37 | 9.35 |
+
+v0.10.1 ran its backward product in fp32, as it has no nvfp4 phase gradient, and could not chunk the observables, so it ran out of memory at 1000 qubits.
+
+`sample_chunk` and `observable_chunk` stream the reference samples and the observables in blocks to bound memory, and each training interval runs as one compiled scan. Chunks are off unless given. On the L40S, sample chunks near 4096 with observable chunks of 4096, or none, were the fastest at 805 and 1000 qubits (see [chunking and memory](docs/gpu-performance.md#chunking-and-memory)).
 
 ## Documentation
 
