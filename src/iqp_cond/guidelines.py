@@ -15,14 +15,12 @@ from .operators import mmd_operator_probability, sample_nonidentity_masks_jax
 if TYPE_CHECKING:
     from .training import TrainingConfig
 
-__all__ = ["gram_constants", "guideline"]
+__all__ = ["guideline", "sampling_ranks"]
 
 _ENUMERATED_QUBITS = 20
 
 
-def _drawn_constant(
-    rows: np.ndarray, sigma, masks: np.ndarray, block: int = 4096
-) -> float:
+def _drawn_rank(rows: np.ndarray, sigma, masks: np.ndarray, block: int = 4096) -> float:
     n_rows, n = rows.shape
     p = np.broadcast_to(
         np.asarray(mmd_operator_probability(sigma), dtype=np.float64), (n,)
@@ -49,7 +47,7 @@ def _drawn_constant(
     return float(np.mean((1.0 - t**2) ** 2) / (centred / n_rows**2) - 1.0)
 
 
-def _exact_constant(rows: np.ndarray, sigma) -> float:
+def _exact_rank(rows: np.ndarray, sigma) -> float:
     n = rows.shape[1]
 
     def walsh(values):
@@ -76,32 +74,30 @@ def _exact_constant(rows: np.ndarray, sigma) -> float:
     return float(variance / covariance - 1.0)
 
 
-def gram_constants(
+def sampling_ranks(
     training_targets: np.ndarray,
     sigmas: tuple,
     *,
     n_draws: int = 512,
     seed: int = 0,
 ) -> np.ndarray:
-    """Return the Gram constant ``C`` for every (condition, bandwidth) cell."""
+    """Return the sampling rank ``C`` for every (condition, bandwidth) cell."""
     targets = np.asarray(training_targets, dtype=np.float64)
     if targets.ndim != 3:
         raise ValueError("training_targets must be rank three")
     n = targets.shape[2]
-    constants = np.empty((len(targets), len(sigmas)))
-    keys = jax.random.split(jax.random.PRNGKey(seed), constants.shape)
-    for condition, bandwidth in np.ndindex(constants.shape):
+    ranks = np.empty((len(targets), len(sigmas)))
+    keys = jax.random.split(jax.random.PRNGKey(seed), ranks.shape)
+    for condition, bandwidth in np.ndindex(ranks.shape):
         rows, sigma = targets[condition], sigmas[bandwidth]
         if n <= _ENUMERATED_QUBITS:
-            constants[condition, bandwidth] = _exact_constant(rows, sigma)
+            ranks[condition, bandwidth] = _exact_rank(rows, sigma)
             continue
         masks = sample_nonidentity_masks_jax(
             keys[condition, bandwidth], n_draws, n, sigma
         )[0]
-        constants[condition, bandwidth] = _drawn_constant(
-            rows, sigma, np.asarray(masks)
-        )
-    return constants
+        ranks[condition, bandwidth] = _drawn_rank(rows, sigma, np.asarray(masks))
+    return ranks
 
 
 def guideline(
@@ -118,15 +114,15 @@ def guideline(
     n_reference_samples = np.full(shape, config.n_reference_samples or n_rows)
     if config.n_observables is not None:
         return n_reference_samples, np.full(shape, config.n_observables)
-    constants = gram_constants(targets, sigmas, seed=seed)
-    for condition, bandwidth in zip(*np.nonzero(constants >= n_rows / 2), strict=True):
+    ranks = sampling_ranks(targets, sigmas, seed=seed)
+    for condition, bandwidth in zip(*np.nonzero(ranks >= n_rows / 2), strict=True):
         warnings.warn(
             f"condition {condition}, bandwidth {bandwidth} "
             f"(sigma {np.round(sigmas[bandwidth], 3)}): C = "
-            f"{constants[condition, bandwidth]:.1f} with N = {n_rows} training "
+            f"{ranks[condition, bandwidth]:.1f} with N = {n_rows} training "
             "rows; this bandwidth mostly sees the sampling noise of the data, "
             "and a wider bandwidth may serve better",
             UserWarning,
             stacklevel=2,
         )
-    return n_reference_samples, np.maximum(2, np.ceil(constants)).astype(np.int64)
+    return n_reference_samples, np.maximum(2, np.ceil(ranks)).astype(np.int64)

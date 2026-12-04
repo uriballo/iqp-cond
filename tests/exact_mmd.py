@@ -57,7 +57,7 @@ def kernel_mmd(probabilities, targets, sigma) -> float:
     return float(np.mean(np.sum(weights * (model - data) ** 2, axis=1)))
 
 
-def gram_constant(rows: np.ndarray, sigma, n_constant_columns: int = 0) -> float:
+def sampling_rank(rows: np.ndarray, sigma, n_constant_columns: int = 0) -> float:
     """``C`` from ``C + 1 = E_a[(Var chi_a)^2] / E_{a,b}[Cov(chi_a, chi_b)^2]``.
 
     ``a`` and ``b`` are independent nonidentity masks under the Hamming-RBF

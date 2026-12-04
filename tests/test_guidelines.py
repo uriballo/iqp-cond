@@ -25,15 +25,15 @@ def correlated_rows(rng: np.random.Generator, n_rows: int, n_qubits: int) -> np.
 
 
 @pytest.mark.parametrize("sigma", [0.9, 1.6, (0.7, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0)])
-def test_constants_follow_their_definition(sigma) -> None:
+def test_ranks_follow_their_definition(sigma) -> None:
     """Up to 20 qubits every observable is enumerated, so ``C`` is exact."""
     rows = correlated_rows(np.random.default_rng(0), 500, 8)
-    assert ciqp.gram_constants(rows[None], (sigma,))[0, 0] == pytest.approx(
-        exact_mmd.gram_constant(rows, sigma), rel=1e-10
+    assert ciqp.sampling_ranks(rows[None], (sigma,))[0, 0] == pytest.approx(
+        exact_mmd.sampling_rank(rows, sigma), rel=1e-10
     )
 
 
-def test_constant_over_observables_is_the_relative_gram_error() -> None:
+def test_rank_over_observables_is_the_relative_gram_error() -> None:
     """``R`` sampled observables rebuild the centred kernel Gram matrix to ``C / R``."""
     n, sigma, n_masks = 6, 1.1, 8
     rows = correlated_rows(np.random.default_rng(1), 40, n)
@@ -51,8 +51,8 @@ def test_constant_over_observables_is_the_relative_gram_error() -> None:
     parities = parities @ centring
     rebuilt = np.einsum("tri,trj->tij", parities, parities) / n_masks
     error = np.mean(np.sum((rebuilt - gram) ** 2, axis=(1, 2))) / np.sum(gram**2)
-    constant = ciqp.gram_constants(rows[None], (sigma,))[0, 0]
-    assert error == pytest.approx(constant / n_masks, rel=0.05)
+    rank = ciqp.sampling_ranks(rows[None], (sigma,))[0, 0]
+    assert error == pytest.approx(rank / n_masks, rel=0.05)
 
 
 def test_wide_registers_sample_the_observables() -> None:
@@ -61,14 +61,14 @@ def test_wide_registers_sample_the_observables() -> None:
     rng = np.random.default_rng(2)
     rows = np.zeros((400, 21))
     rows[:, :5] = correlated_rows(rng, 400, 5)
-    constant = ciqp.gram_constants(rows[None], (2.0,), seed=4)[0, 0]
-    expected = exact_mmd.gram_constant(rows[:, :5], 2.0, n_constant_columns=16)
-    assert constant == pytest.approx(expected, rel=0.05)
-    assert ciqp.gram_constants(rows[None], (2.0,), seed=4)[0, 0] == constant
+    rank = ciqp.sampling_ranks(rows[None], (2.0,), seed=4)[0, 0]
+    expected = exact_mmd.sampling_rank(rows[:, :5], 2.0, n_constant_columns=16)
+    assert rank == pytest.approx(expected, rel=0.05)
+    assert ciqp.sampling_ranks(rows[None], (2.0,), seed=4)[0, 0] == rank
 
 
 def conditional_rows(n_rows: int, n_qubits: int) -> np.ndarray:
-    """A correlated and a uniform condition, whose Gram constants differ."""
+    """A correlated and a uniform condition, whose sampling ranks differ."""
     rng = np.random.default_rng(4)
     return np.stack(
         [
@@ -82,12 +82,12 @@ def test_guideline_sets_reference_samples_and_observables_per_cell() -> None:
     """``S = N`` and ``R = ceil(C)``, at least 2, per (condition, bandwidth)."""
     training = conditional_rows(64, 5)
     config = ciqp.TrainingConfig(sigmas=(1.0, 2.5))
-    constants = np.array(
-        [[exact_mmd.gram_constant(rows, s) for s in config.sigmas] for rows in training]
+    ranks = np.array(
+        [[exact_mmd.sampling_rank(rows, s) for s in config.sigmas] for rows in training]
     )
     reference_samples, observables = ciqp.guideline(training, config)
     assert np.array_equal(reference_samples, np.full((2, 2), 64))
-    assert np.array_equal(observables, np.maximum(2, np.ceil(constants)))
+    assert np.array_equal(observables, np.maximum(2, np.ceil(ranks)))
     assert len(np.unique(observables)) > 1
 
     fixed = dataclasses.replace(config, n_observables=7, n_reference_samples=5)
@@ -101,18 +101,18 @@ def test_guideline_warns_when_a_cell_sees_sampling_noise() -> None:
     rng = np.random.default_rng(0)
     uniform = rng.integers(0, 2, (1, 64, 8)).astype(np.float64)
     narrow = ciqp.TrainingConfig(sigmas=(0.6,))
-    assert ciqp.gram_constants(uniform, narrow.sigmas)[0, 0] >= 32
+    assert ciqp.sampling_ranks(uniform, narrow.sigmas)[0, 0] >= 32
     with pytest.warns(
         UserWarning, match=r"condition 0, bandwidth 0 \(sigma 0.6\): C = .* N = 64"
     ):
         _, observables = ciqp.guideline(uniform, narrow)
     assert observables[0, 0] == math.ceil(
-        ciqp.gram_constants(uniform, narrow.sigmas)[0, 0]
+        ciqp.sampling_ranks(uniform, narrow.sigmas)[0, 0]
     )
 
     correlated = correlated_rows(rng, 64, 8)[None]
     wide = ciqp.TrainingConfig(sigmas=(2.0,))
-    assert ciqp.gram_constants(correlated, wide.sigmas)[0, 0] < 32
+    assert ciqp.sampling_ranks(correlated, wide.sigmas)[0, 0] < 32
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         ciqp.guideline(correlated, wide)

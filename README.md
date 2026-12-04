@@ -54,7 +54,7 @@ Importing `iqp_cond` enables JAX float64, so import it before creating JAX array
 - `ParityEncoder`, `TwistedParityEncoder`, `CollectivePhaseEncoder`, `SpinSymmetricEncoder`: entangled input states whose amplitudes depend only on Hamming weights.
 - `check_encoder`, `EncoderCheck`: check a custom encoder against its PennyLane preparation.
 - `train`, `TrainingConfig`: Adam on a cosine schedule over (condition, bandwidth) cells, with checkpoints selected on a validation split.
-- `guideline`, `gram_constants`: the default reference samples and observables of each cell, set from the data and the kernel.
+- `guideline`, `sampling_ranks`: the default reference samples and observables of each cell, set from the data and the kernel.
 - `Precision`, `precision`, `PRECISIONS`, `FORMATS`: the number format of each operation of a training step.
 - `quantize`, `accumulate`: the software emulation of those formats.
 

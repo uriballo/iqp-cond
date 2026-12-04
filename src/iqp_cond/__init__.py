@@ -13,7 +13,7 @@ from .encoders import (
     SpinSymmetricEncoder,
     TwistedParityEncoder,
 )
-from .guidelines import gram_constants, guideline
+from .guidelines import guideline, sampling_ranks
 from .model import Ansatz, ConditionalModel
 from .training import TrainingConfig, train
 
@@ -33,10 +33,10 @@ __all__ = [
     "TwistedParityEncoder",
     "accumulate",
     "check_encoder",
-    "gram_constants",
     "guideline",
     "precision",
     "quantize",
+    "sampling_ranks",
     "train",
 ]
 
