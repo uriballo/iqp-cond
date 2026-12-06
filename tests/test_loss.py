@@ -495,14 +495,43 @@ def test_drawn_entries_match_the_fresh_mask_objective(axes, precision) -> None:
     )
 
 
-@pytest.mark.parametrize("precision", ["fp64", ciqp.PRECISIONS["bf16"]])
+MIXED = dict(
+    gemm_inputs="bf16",
+    gemm_accumulate="fp32",
+    phases="bf16",
+    cosines="bf16",
+    ratios="bf16",
+    statistics="fp32",
+    phase_gradient="nvfp4",
+    backward_accumulate="fp32",
+    variant="split",
+    accumulation="hardware",
+)
+
+
+@pytest.mark.parametrize(
+    "precision",
+    [
+        "fp64",
+        "fp32",
+        ciqp.PRECISIONS["bf16"],
+        ciqp.Precision(**MIXED),
+        ciqp.Precision(**MIXED, arithmetic="native"),
+    ],
+)
 def test_gathered_parities_match_the_generator_product(precision) -> None:
     """Concrete low-weight generators gather their supports; traced ones multiply
     by the generator matrix.  Both give the same loss and gradient bit for bit,
-    with chunks, unequal weights and an empty generator row."""
+    with chunks, weights 0 to 3 in random order, and every precision path."""
     rng = np.random.default_rng(65)
-    generators = ciqp.Ansatz.complete(5).generators
-    generators = np.concatenate([generators, np.zeros((1, 5))])
+    generators = np.concatenate(
+        [
+            ciqp.Ansatz.complete(5).generators,
+            rng.permuted(np.tile([1, 1, 1, 0, 0], (6, 1)), axis=1),
+            np.zeros((1, 5)),
+        ]
+    )
+    generators = generators[rng.permutation(len(generators))]
     encoders = y_layer(rng.uniform(0.4, 2.4, size=(2, 5)))
     targets = rng.integers(0, 2, size=(2, 64, 5)).astype(np.float64)
     params = rng.normal(0.0, 0.3, size=len(generators))
