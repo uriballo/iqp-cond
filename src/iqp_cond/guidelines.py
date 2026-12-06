@@ -25,7 +25,8 @@ def _drawn_rank(rows: np.ndarray, sigma, masks: np.ndarray, block: int = 4096) -
     p = np.broadcast_to(
         np.asarray(mmd_operator_probability(sigma), dtype=np.float64), (n,)
     )
-    log_q = np.log1p(-2.0 * p)
+    # log(1 - 2p) without cancellation; it stays finite as p rounds to 1/2.
+    log_q = -0.5 / np.broadcast_to(np.square(np.asarray(sigma, dtype=np.float64)), (n,))
     identity = np.prod(1.0 - p)
     weights = rows @ log_q
     row_sums, squares = np.zeros(n_rows), 0.0

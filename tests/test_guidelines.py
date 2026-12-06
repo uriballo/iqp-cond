@@ -67,6 +67,29 @@ def test_wide_registers_sample_the_observables() -> None:
     assert ciqp.sampling_ranks(rows[None], (2.0,), seed=4)[0, 0] == rank
 
 
+@pytest.mark.parametrize("sigma", [0.05, 2.0])
+def test_drawn_rank_matches_the_kernel_down_to_a_delta(sigma) -> None:
+    """At sigma = 0.05 the mask probability rounds to 1/2 and the kernel
+    ``(1 - 2p)^d`` to a delta; ``C`` stays finite and matches it."""
+    n_free, n = 5, 21
+    rows = np.zeros((400, n))
+    rows[:, :n_free] = correlated_rows(np.random.default_rng(5), 400, n_free)
+    rank = ciqp.sampling_ranks(rows[None], (sigma,), seed=4)[0, 0]
+
+    p = 0.5 * (1.0 - math.exp(-1.0 / (2.0 * sigma**2)))
+    nonidentity = 1.0 - (1.0 - p) ** n
+    distances = np.abs(rows[:, None, :] - rows[None, :, :]).sum(-1)
+    kernel = ((1.0 - 2.0 * p) ** distances - (1.0 - p) ** n) / nonidentity
+    centring = np.eye(len(rows)) - 1.0 / len(rows)
+    pairs = np.sum((centring @ kernel @ centring) ** 2) / len(rows) ** 2
+    # Masks that leave the free bits at the identity have zero variance.
+    masks = exact_mmd.bits(n_free)
+    t = exact_mmd.characters(rows[:, :n_free], masks).mean(0)
+    variance = exact_mmd.mask_law(sigma, n_free) @ (1.0 - t**2) ** 2 / nonidentity
+    assert np.isfinite(rank)
+    assert rank == pytest.approx(variance / pairs - 1.0, rel=0.05)
+
+
 def conditional_rows(n_rows: int, n_qubits: int) -> np.ndarray:
     """A correlated and a uniform condition, whose sampling ranks differ."""
     rng = np.random.default_rng(4)
